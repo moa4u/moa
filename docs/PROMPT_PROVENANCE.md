@@ -9,7 +9,7 @@
 
 | 资产 | 来源 | 数量 | 许可 | 分发门槛 |
 |---|---|---|---|---|
-| `data/prompts/*.txt` 人格库（V6 图片识别 + 13 位虚拟歌手角色） | CarefreeSongs712/vc-character-prompt @ `b932b68` | 14 文件 | **未声明** | 分发前需向来源作者确认（见 data/admin/prompt-source-vc.json） |
+| `data/prompts/*.txt` 人格库（V6 图片识别 + 13 位虚拟歌手角色） | CarefreeSongs712/vc-character-prompt @ `2dac578` | 14 文件 | **未声明** | 分发前需向来源作者确认（见 data/admin/prompt-source-vc.json） |
 | moho 系统提示词（`data/prompts/moho-system.md`） | hvnstd/moho-bot-prompt @ `1725c09` | 1 文件 | **未声明** | 同上（见 data/admin/prompt-source.json） |
 | `data/prompts/moho-persona-acceptance.local.md` | 运营者本地笔记 | 1 文件 | 内部 | `.local` 后缀，不进 seed/镜像 |
 | 角色 IP | 洛天依、乐正绫、初音未来、墨清弦、心华、摩柯、星尘、海伊、言和、诗岸、赤羽、龙牙 等 | — | 角色 IP 归属各权利方 | 即使 prompt 文本获授权，角色形象/商名仍需另行评估 |
