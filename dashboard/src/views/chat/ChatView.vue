@@ -29,7 +29,7 @@ import {
   entityIcon,
 } from '@/ui';
 import { useI18n } from '@/i18n';
-import { chatApi, configProfileApi, configRouteApi, providerApi } from '@/api/v1';
+import { chatApi, configProfileApi, configRouteApi, conversationApi, personaApi, providerApi } from '@/api/v1';
 import { getSessionUsername } from '@/api/http';
 import { useConfirmStore } from '@/stores/confirm';
 import { useToastStore } from '@/stores/toast';
@@ -696,6 +696,9 @@ async function deleteProject(project: ChatProject): Promise<void> {
 // settings dialog
 const settingsOpen = ref(false);
 const configOptions = ref<{ id: string; name: string }[]>([]);
+// Conversation-level persona ('' = follow the bot's bound persona).
+const personaOptions = ref<{ id: string; name: string }[]>([]);
+const sessionPersona = ref<string>('');
 
 async function openSettings(): Promise<void> {
   settingsOpen.value = true;
@@ -710,6 +713,48 @@ async function openSettings(): Promise<void> {
     );
   } catch {
     configOptions.value = [];
+  }
+  try {
+    const response = await personaApi.list();
+    personaOptions.value = (response.data.data || [])
+      .map((item: Record<string, unknown>) => ({
+        id: String(item.id || ''),
+        name: String(item.name || item.id || ''),
+      }))
+      .filter((option) => option.id);
+  } catch {
+    personaOptions.value = [];
+  }
+  sessionPersona.value = '';
+  if (currentSessionId.value) {
+    try {
+      const username = getSessionUsername() || 'guest';
+      const detail = await conversationApi.get(username, currentSessionId.value);
+      sessionPersona.value = String(detail.data.data?.persona_id || '');
+    } catch {
+      sessionPersona.value = '';
+    }
+  }
+}
+
+async function applyPersona(nextPersonaId: string): Promise<void> {
+  if (!currentSessionId.value) return;
+  const previous = sessionPersona.value;
+  sessionPersona.value = nextPersonaId;
+  try {
+    const username = getSessionUsername() || 'guest';
+    await conversationApi.update(username, currentSessionId.value, {
+      persona_id: nextPersonaId || null,
+    });
+    toast.success(
+      nextPersonaId
+        ? `已切换会话人格 → ${nextPersonaId}（下一条消息生效）`
+        : '已恢复 bot 默认人格（下一条消息生效）',
+    );
+  } catch (error) {
+    sessionPersona.value = previous;
+    toast.error(t('chat.actionFailed'));
+    console.error('Apply persona failed:', error);
   }
 }
 
@@ -1531,6 +1576,18 @@ onBeforeUnmount(() => {
               .map((option) => ({ value: option.id, label: option.name })),
           ]"
           @update:model-value="applyConfigProfile"
+        />
+        <Select
+          :model-value="sessionPersona"
+          label="人格（本会话）/ Persona"
+          :options="[
+            { value: '', label: '跟随 bot 默认 / Bot default' },
+            ...personaOptions.map((option) => ({
+              value: option.id,
+              label: option.name || option.id,
+            })),
+          ]"
+          @update:model-value="applyPersona"
         />
       </div>
       <template #actions>

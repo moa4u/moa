@@ -133,6 +133,14 @@ export interface ChatRunnerInput {
   selectedProvider?: string;
   selectedModel?: string;
   /**
+   * Conversation-level persona (webchat `conversation_meta.persona_id`,
+   * set via /persona or the chat settings dropdown). Resolved against
+   * the config loader by the runner; unknown ids fail the run
+   * explicitly (`persona_unavailable`) instead of silently answering
+   * with the bot's bound persona.
+   */
+  personaId?: string;
+  /**
    * Managed workspace for this run, present only when the session is
    * attached to a project the creator owns and its root passes the
    * managed-tree rules (core/chat-workspace.ts). Scopes the agent
@@ -187,6 +195,63 @@ export class SelectedProviderUnavailableError extends Error {
     super(message);
     this.name = 'SelectedProviderUnavailableError';
   }
+}
+
+/**
+ * The conversation's persona id could not be resolved (deleted file,
+ * unwired resolver). Surfaced as an explicit run error event; the bot's
+ * bound persona must NOT silently answer instead.
+ */
+export class PersonaUnavailableError extends Error {
+  readonly code = 'persona_unavailable';
+  constructor(message: string) {
+    super(message);
+    this.name = 'PersonaUnavailableError';
+  }
+}
+
+/** `/persona`, `/persona <id>`, `/persona 默认` — case-insensitive verb forms. */
+export function parsePersonaCommand(text: string): { arg?: string } | undefined {
+  const match = /^\/persona(?:\s+(\S+))?\s*$/.exec(text.trim());
+  if (!match) return undefined;
+  return { arg: match[1] };
+}
+
+const PERSONA_CLEAR_WORDS = new Set(['默认', 'default', 'none', '清除', 'off']);
+
+async function runPersonaCommand(
+  command: { arg?: string },
+  input: ChatRunnerInput,
+  deps: {
+    resolvePersona?: (personaId: string) => Promise<{ body: string; revision: string } | undefined>;
+    personaMeta?: {
+      get(creator: string, cid: string): string | null;
+      set(creator: string, cid: string, personaId: string | null): void;
+    };
+  },
+): Promise<ChatRunnerResult> {
+  if (!deps.personaMeta || !deps.resolvePersona) {
+    return { text: '会话人格在此部署未启用（缺少人格解析器）。' };
+  }
+  const arg = command.arg;
+  if (!arg) {
+    const current = deps.personaMeta.get(input.creator, input.sessionId);
+    return {
+      text: current
+        ? `当前会话人格：${current}。用法：/persona <人格id> 切换；/persona 默认 恢复 bot 默认。人格 id 见「人格」页。`
+        : '当前会话人格：（跟随 bot 默认）。用法：/persona <人格id> 切换；/persona 默认 恢复 bot 默认。人格 id 见「人格」页。',
+    };
+  }
+  if (PERSONA_CLEAR_WORDS.has(arg.toLowerCase())) {
+    deps.personaMeta.set(input.creator, input.sessionId, null);
+    return { text: '已清除会话人格，恢复 bot 默认绑定。' };
+  }
+  const persona = await deps.resolvePersona(arg).catch(() => undefined);
+  if (!persona) {
+    return { text: `没有这个人格：${arg}（人格 id 见「人格」页，或先在人格页导入）。` };
+  }
+  deps.personaMeta.set(input.creator, input.sessionId, arg);
+  return { text: `已切换会话人格 → ${arg}。下一条消息起生效，本会话历史保留。` };
 }
 
 interface ChatRunDeps {
@@ -263,8 +328,33 @@ export function createPipelineChatRunner(deps: {
    * image part pointing at nothing.
    */
   filesStore?: () => FilesStore | undefined;
+  /**
+   * Resolve a conversation-level persona id to its prompt body (config
+   * loader semantics: bare id under `<DATA_DIR>/characters`, `.md` wins
+   * over `.txt`, title stripped). Undefined = no such persona; the run
+   * fails explicitly instead of silently answering with another persona.
+   */
+  resolvePersona?: (personaId: string) => Promise<{ body: string; revision: string } | undefined>;
+  /**
+   * Conversation metadata (webchat `conversation_meta`): the persona a
+   * conversation selected via /persona or the chat settings dropdown.
+   * Absent = /persona replies that the feature is not wired here.
+   */
+  personaMeta?: {
+    get(creator: string, cid: string): string | null;
+    set(creator: string, cid: string, personaId: string | null): void;
+  };
 }): ChatRunner {
   return async (input) => {
+    // /persona chat command: switch this conversation's persona without
+    // touching the provider. Handled before bot selection so the command
+    // works regardless of provider state; the confirmation is delivered
+    // as this run's bot message through the normal run lifecycle.
+    const personaCommand = parsePersonaCommand(input.text);
+    if (personaCommand) {
+      return runPersonaCommand(personaCommand, input, deps);
+    }
+
     let bots: PipelineChatBot[] = [];
     try {
       bots = deps.bots() ?? [];
@@ -275,6 +365,19 @@ export function createPipelineChatRunner(deps: {
       && candidate.provider && candidate.provider !== 'none'
       && candidate.provider !== 'mock' && !candidate.provider.endsWith(':mock'));
     if (!bot) throw new ChatRunnerUnavailableError();
+
+    // Conversation-level persona: resolve BEFORE the pipeline runs so a
+    // stale/deleted persona id fails explicitly instead of silently
+    // answering with the bot's bound persona.
+    let personaOverride: { id: string; systemPrompt: string } | undefined;
+    if (input.personaId) {
+      if (!deps.resolvePersona) {
+        throw new PersonaUnavailableError('persona resolution is not wired in this deployment');
+      }
+      const persona = await deps.resolvePersona(input.personaId);
+      if (!persona) throw new PersonaUnavailableError(`persona not found: ${input.personaId}`);
+      personaOverride = { id: input.personaId, systemPrompt: persona.body };
+    }
 
     // Per-request selection: resolve BEFORE the pipeline runs so an
     // unmappable selection fails explicitly instead of silently falling
@@ -340,6 +443,7 @@ export function createPipelineChatRunner(deps: {
     const outcome = await bot.handle(message, {
       signal: input.signal,
       ...(providerOverride ? { providerOverride } : {}),
+      ...(personaOverride ? { personaOverride } : {}),
       ...(input.workspace ? { workspace: input.workspace } : {}),
       send: async (out) => {
         if (out.view) {
@@ -1100,6 +1204,7 @@ async function executeRun(run: ChatRun, input: StartRunInput, body: Rec): Promis
       ...(workspace ? { workspace } : {}),
       selectedProvider: str(body.selected_provider) || undefined,
       selectedModel: str(body.selected_model) || undefined,
+      personaId: store.getMeta(run.creator, run.sessionId)?.persona_id ?? undefined,
       locale: str(body.locale) || undefined,
       flags: body.flags && typeof body.flags === 'object' && !Array.isArray(body.flags)
         ? body.flags as Rec

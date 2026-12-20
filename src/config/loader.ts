@@ -795,6 +795,21 @@ export class ConfigLoader {
     return undefined;
   }
 
+  /**
+   * Public persona resolution for run-level overrides (webchat /persona
+   * and the conversation persona selector). Same rules as the bot
+   * binding path: bare id under `<DATA_DIR>/characters`, `.md` wins over
+   * `.txt`, leading title stripped, revision = sha256(body)[:12].
+   * Undefined = no such persona; callers report that explicitly instead
+   * of silently answering with another prompt.
+   */
+  async resolvePersonaPrompt(
+    personaId: string,
+    botId = 'webchat',
+  ): Promise<{ body: string; revision: string } | undefined> {
+    return this.#loadPersonaPrompt(botId, personaId);
+  }
+
   #applyGlobalEnv(global: GlobalConfig): GlobalConfig {
     const next: GlobalConfig = {
       ...global,

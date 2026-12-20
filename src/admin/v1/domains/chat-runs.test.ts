@@ -6,7 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { routes } from './chat.js';
 import {
-  ChatRunnerUnavailableError, SelectedProviderUnavailableError, activeRunsForSession,
+  ChatRunnerUnavailableError, PersonaUnavailableError, SelectedProviderUnavailableError, activeRunsForSession,
   createPipelineChatRunner, type ChatRunner, type ChatRunnerInput,
 } from './chat-runs.js';
 import { ChatStore, threadSessionKey } from './chat-store.js';
@@ -758,6 +758,65 @@ describe('createPipelineChatRunner', () => {
     expect(captured.channel.id).toBe('webchat:s1:thread:th1');
     expect(captured.content).toContain('quoted bit');
     expect(captured.content).toContain('hello');
+  });
+
+  it('/persona command switches the conversation persona without the pipeline', async () => {
+    const setCalls: Array<{ creator: string; cid: string; personaId: string | null }> = [];
+    let pipelineRan = false;
+    const runner = createPipelineChatRunner({
+      resolvePersona: async (personaId) =>
+        personaId === '天依1-0' ? { body: '你是天依。', revision: 'abc123' } : undefined,
+      personaMeta: {
+        get: () => '天依1-0',
+        set: (creator, cid, personaId) => setCalls.push({ creator, cid, personaId }),
+      },
+      bots: () => [{
+        id: 'main', running: true, provider: 'openai',
+        handle: async () => {
+          pipelineRan = true;
+          return { outcome: 'replied' as const };
+        },
+      }],
+    });
+    const switched = await runner(baseInput({ text: '/persona 天依1-0' }));
+    expect(pipelineRan).toBe(false);
+    expect(setCalls[0]).toMatchObject({ creator: 'alice', cid: 's1', personaId: '天依1-0' });
+    expect(switched.text).toContain('已切换会话人格 → 天依1-0');
+
+    const status = await runner(baseInput({ text: '/persona' }));
+    expect(status.text).toContain('当前会话人格：天依1-0');
+    expect(pipelineRan).toBe(false);
+
+    const cleared = await runner(baseInput({ text: '/persona 默认' }));
+    expect(setCalls[1]?.personaId).toBeNull();
+    expect(cleared.text).toContain('已清除会话人格');
+
+    const unknown = await runner(baseInput({ text: '/persona 不存在' }));
+    expect(unknown.text).toContain('没有这个人格：不存在');
+    expect(pipelineRan).toBe(false);
+
+    // Not a command: ordinary text still reaches the pipeline.
+    await runner(baseInput({ text: '/personaFan 是个梗' }));
+    expect(pipelineRan).toBe(true);
+  });
+
+  it('conversation persona resolves before the run and fails explicitly when missing', async () => {
+    let capturedOptions: Rec = {};
+    const runner = createPipelineChatRunner({
+      resolvePersona: async (personaId) =>
+        personaId === '天依1-0' ? { body: '你是天依。', revision: 'abc123' } : undefined,
+      bots: () => [{
+        id: 'main', running: true, provider: 'openai',
+        handle: async (_message, options) => {
+          capturedOptions = options as unknown as Rec;
+          return { outcome: 'replied' as const };
+        },
+      }],
+    });
+    await runner(baseInput({ personaId: '天依1-0' }));
+    expect(capturedOptions.personaOverride).toEqual({ id: '天依1-0', systemPrompt: '你是天依。' });
+    await expect(runner(baseInput({ personaId: 'ghost' })))
+      .rejects.toBeInstanceOf(PersonaUnavailableError);
   });
 
   it('no running bot or mock provider is unavailable, never canned', async () => {

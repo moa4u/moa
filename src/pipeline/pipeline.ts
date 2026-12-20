@@ -218,6 +218,16 @@ export interface PipelineRunOptions {
    */
   providerOverride?: AIProvider;
   /**
+   * Per-run persona override (webchat conversation-level persona),
+   * already file-resolved by the caller through the config loader.
+   * When set, this run's system prompt (session seed, persona block,
+   * persona-ab baseline) uses it instead of the bot's bound persona;
+   * everything else (memory, plugins, social gates, delivery) is
+   * unchanged. Persona-A/B preference is skipped for overridden runs —
+   * the explicit per-conversation choice wins.
+   */
+  personaOverride?: { id: string; systemPrompt: string };
+  /**
    * Managed chat workspace for this run (webchat session attached to
    * an owned project), already owner-checked and containment-
    * resolved by the caller. Only scopes the built-in workspace file
@@ -729,6 +739,7 @@ export class MessagePipeline {
         prompt,
         rawContent: content.trim(),
         attachments,
+        personaOverride: this.#runContext.getStore()?.personaOverride,
       },
       {
         config: disabledPlugins === cfg.disabledPlugins ? cfg : { ...cfg, disabledPlugins },
@@ -1234,6 +1245,9 @@ export class MessagePipeline {
   ): Promise<{ reply: string; aborted: boolean } | null> {
     const ab = this.#deps.personaAb;
     if (!ab || !message.channel.dm || message.author.bot) return null;
+    // An explicit conversation-level persona wins: never sample the A/B
+    // arm over it (context building already skips ab for these runs).
+    if (this.#runContext.getStore()?.personaOverride) return null;
     const log = this.#logger.child({ component: 'pipeline', traceId: trace.id });
     let baseline: PersonaSnapshot;
     let test: PersonaSnapshot;

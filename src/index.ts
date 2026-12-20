@@ -36,6 +36,7 @@ import { createStorage } from './storage/index.js';
 import { resolveAppRoot, resolveDataDir, seedDataDir } from './core/data-dir.js';
 import type { Storage } from './storage/types.js';
 import { AdminServer } from './admin/server.js';
+import { storeFor } from './admin/v1/domains/chat-store.js';
 import{ConfigPublicationStateMachine,InMemoryPublicationStateStore,type PublicationStateStore}from'./config/publication-state.js';
 import{SqlitePublicationStateStore}from'./config/sqlite-publication-store.js';
 import{ActivationReceiptLedger}from'./config/activation-receipt.js';
@@ -288,7 +289,17 @@ export class Runtime {
       // Webchat streaming runs go through the formal per-bot pipeline
       // (never debugChat): first running bot with a real provider answers.
       let webchatFilesStore:FilesStore|undefined;
-      const chatRunner=createPipelineChatRunner({filesStore:()=>webchatFilesStore??=new FilesStore({dataDir:DATA_DIR,rootDir:ROOT_DIR}),bots:()=>[...this.#bots.entries()].map(([id,bot])=>{const snap=bot.snapshot();return{id,running:bot.running,provider:snap.provider,model:snap.model,handle:(message,options)=>bot.runChatPipeline(message,options)};}),
+      const chatRunner=createPipelineChatRunner({filesStore:()=>webchatFilesStore??=new FilesStore({dataDir:DATA_DIR,rootDir:ROOT_DIR}),
+        // Conversation-level persona (/persona + settings dropdown):
+        // resolve ids through the same loader the bot binding uses, and
+        // read/write the webchat conversation_meta through the shared
+        // per-dataDir ChatStore singleton.
+        resolvePersona:(personaId)=>this.#loader.resolvePersonaPrompt(personaId),
+        personaMeta:{
+          get:(creator,cid)=>storeFor({deps:{rootDir:ROOT_DIR,dataDir:DATA_DIR}}).getMeta(creator,cid)?.persona_id??null,
+          set:(creator,cid,personaId)=>{storeFor({deps:{rootDir:ROOT_DIR,dataDir:DATA_DIR}}).setMeta(creator,cid,{personaId});},
+        },
+        bots:()=>[...this.#bots.entries()].map(([id,bot])=>{const snap=bot.snapshot();return{id,running:bot.running,provider:snap.provider,model:snap.model,handle:(message,options)=>bot.runChatPipeline(message,options)};}),
         // Per-request selected_provider/selected_model: whitelist-resolve
         // against <DATA_DIR>/config.json on every run (fresh read, so a
         // provider saved seconds ago is selectable; key env must resolve).

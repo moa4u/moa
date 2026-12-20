@@ -35,6 +35,57 @@ function message(): MohoMessage {
 }
 
 describe('buildConversationContext', () => {
+  it('personaOverride replaces the system seed, persona block and recall filter; ab is skipped', async () => {
+    const botConfig = config();
+    const sessions = {
+      append: vi.fn(async () => undefined),
+      buildContext: vi.fn(async (_key: unknown, prompt: string) => [
+        { role: 'system', content: prompt },
+        { role: 'system', content: '[Recalled preference] prefers tea' },
+        { role: 'user', content: 'previous user message' },
+      ] as ChatMessage[]),
+      getSummary: vi.fn(async () => undefined),
+    };
+    const personaAb = {
+      preference: vi.fn(async () => 'test' as const),
+      snapshot: vi.fn(async (_side: string, prompt: string) => ({
+        id: 'snap-1', label: 'test', hash: 'abc', content: prompt,
+      })),
+    };
+    const result = await buildConversationContext(
+      {
+        message: message(),
+        key: { botId: 'ctx-bot', channelId: 'channel-1', userId: 'user-1' },
+        prompt: 'hello',
+        rawContent: 'hello',
+        attachments: { accepted: [], rejected: [], totalBytes: 0, context: '' },
+        personaOverride: { id: '天依1-0', systemPrompt: '你是天依。' },
+      },
+      {
+        config: botConfig,
+        sessions,
+        world: { context: async () => 'world context' },
+        logger: createNullLogger(),
+        emotion: { buildContextBlock: async () => '' },
+        songs: { match: async () => '' },
+        personaAb,
+      },
+    );
+    // The override drives the session seed and the persona block; the bot
+    // prompt is gone from both. Recalled-memory filtering compares against
+    // the override, so the base-persona system row is not mistaken for a
+    // recalled memory and the [Recalled] row still wraps as untrusted data.
+    expect(sessions.buildContext).toHaveBeenCalledWith(
+      { botId: 'ctx-bot', channelId: 'channel-1', userId: 'user-1' },
+      '你是天依。',
+    );
+    expect(result.personaText).toBe('你是天依。');
+    expect(result.messages.some((m) => m.role === 'system' && m.content === 'base persona')).toBe(false);
+    expect(result.messages.some((m) => m.role === 'system' && m.content.includes('[Recalled preference]'))).toBe(true);
+    // Explicit per-conversation choice wins: the A/B arm is never sampled.
+    expect(personaAb.preference).not.toHaveBeenCalled();
+  });
+
   it('persists before reading history and assembles ordered, provenance-wrapped blocks', async () => {
     const botConfig = config();
     const calls: string[] = [];

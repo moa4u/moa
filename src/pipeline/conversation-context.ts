@@ -64,6 +64,12 @@ export interface ConversationContextInput {
   prompt: string;
   rawContent: string;
   attachments: AttachmentPreprocessResult;
+  /**
+   * Conversation-level persona (webchat), already file-resolved by the
+   * runner. Wins over cfg.systemPrompt for this run: session seed,
+   * persona block and the recalled-memory filter all compare against it.
+   */
+  personaOverride?: { id: string; systemPrompt: string };
 }
 
 export interface ConversationContextResult {
@@ -125,10 +131,14 @@ export async function buildConversationContext(
     log.warn({ err: String(error) }, 'failed to persist user turn');
   }
 
+  // Conversation-level persona wins over the bot binding; the A/B switch
+  // applies only when no explicit override is in force.
+  const effectiveSystemPrompt = input.personaOverride?.systemPrompt ?? cfg.systemPrompt;
+
   // Build the context window. Failure degrades to an empty context.
   let sessionMessages: ChatMessage[] = [];
   try {
-    sessionMessages = await deps.sessions.buildContext(key, cfg.systemPrompt);
+    sessionMessages = await deps.sessions.buildContext(key, effectiveSystemPrompt);
   } catch (error) {
     log.warn({ channelId: message.channel.id, error: String(error) }, 'session context build failed; using empty context');
   }
@@ -213,22 +223,23 @@ export async function buildConversationContext(
     }
   }
 
-  // A/B switch binding applies only to human DM conversations.
-  let personaText = cfg.systemPrompt;
-  if (deps.personaAb && message.channel.dm && !message.author.bot) {
+  // A/B switch binding applies only to human DM conversations, and never
+  // overrides an explicit conversation-level persona choice.
+  let personaText = effectiveSystemPrompt;
+  if (!input.personaOverride && deps.personaAb && message.channel.dm && !message.author.bot) {
     try {
       if ((await deps.personaAb.preference(message.author.id)) === 'test') {
-        personaText = (await deps.personaAb.snapshot('test', cfg.systemPrompt, cfg.name)).content;
+        personaText = (await deps.personaAb.snapshot('test', effectiveSystemPrompt, cfg.name)).content;
       }
     } catch (error) {
       log.warn({ err: error instanceof Error ? error.message : String(error), user: message.author.id }, 'persona-ab preference lookup failed; using live persona');
-      personaText = cfg.systemPrompt;
+      personaText = effectiveSystemPrompt;
     }
   }
 
   // Semantic/expression recall is distinct from persona system instructions.
   const isRecalledMemory = (item: ChatMessage): boolean =>
-    item.role === 'system' && item.content !== cfg.systemPrompt &&
+    item.role === 'system' && item.content !== effectiveSystemPrompt &&
     (item.content.startsWith('[Recalled ') || item.content.startsWith('[表达风格参考]'));
   const recalledMemories = sessionMessages.filter(isRecalledMemory).map((item) => ({
     ...item,
