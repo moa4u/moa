@@ -320,6 +320,56 @@ case "${MOHO_ADMIN_HOST:-}" in
     ;;
 esac
 
+# 4b. git-watch auto-update mode (opt-in): MOA_GIT_WATCH=1 + MOA_UPSTREAM.
+# The app then runs from a git clone on the persistent volume
+# (MOA_REPO_ROOT, default /data/app-repo) instead of the image tree, so
+# commits pushed to MOA_GIT_WATCH_BRANCH (default main) are verified in
+# a throwaway worktree and applied by ff-merge + in-container app
+# restart -- no platform Redeploy. The image needs git and the build
+# toolchain (present since this mode exists). The clone is generated
+# code only; user state stays in MOHO_DATA_DIR. A private upstream
+# embeds its token in MOA_UPSTREAM (env secret, never a file).
+if [ "${MOA_GIT_WATCH:-0}" = "1" ]; then
+  REPO_ROOT="${MOA_REPO_ROOT:-/data/app-repo}"
+  if [ -z "${MOA_UPSTREAM:-}" ]; then
+    echo "[entrypoint] ERROR: MOA_GIT_WATCH=1 requires MOA_UPSTREAM=<repo url>" >&2
+    exit 1
+  fi
+  if ! command -v git >/dev/null 2>&1; then
+    echo "[entrypoint] ERROR: MOA_GIT_WATCH=1 needs git in the image; rebuild from a Dockerfile that installs it" >&2
+    exit 1
+  fi
+  log "git-watch mode: repo at $REPO_ROOT (upstream $MOA_UPSTREAM)"
+  mkdir -p "$REPO_ROOT"
+  if [ ! -e "$REPO_ROOT/.git" ]; then
+    log "cloning upstream into $REPO_ROOT"
+    git clone --quiet --branch "${MOA_GIT_WATCH_BRANCH:-main}" "$MOA_UPSTREAM" "$REPO_ROOT" \
+      || { echo "[entrypoint] ERROR: clone failed (private repo? embed a read token in MOA_UPSTREAM)" >&2; exit 1; }
+  fi
+  # Hand the repo and the supervisor to the unprivileged user; the
+  # supervisor + git-watch loop + app child all run as that user.
+  if [ "$(id -u)" = "0" ] && [ "$RUN_AS_USER" != "root" ] && [ -n "$RUN_AS_USER" ]; then
+    chown -R "$RUN_AS_USER" "$REPO_ROOT"
+    # Same state-tree ownership migration step 5 would have done; this
+    # mode execs the supervisor before step 5's own exec.
+    if [ "$(stat -c %U "$DATA_DIR" 2>/dev/null || echo '?')" != "$RUN_AS_USER" ]; then
+      log "chowning $DATA_DIR to $RUN_AS_USER (one-time migration from root-owned state)"
+      chown -R "$RUN_AS_USER" "$DATA_DIR"
+    fi
+    chown "$RUN_AS_USER" "$TMPDIR" 2>/dev/null || true
+    if [ -n "${HOME:-}" ] && [ -d "$HOME" ] && [ "$HOME" != "/root" ]; then
+      chown "$RUN_AS_USER" "$HOME" 2>/dev/null || true
+    else
+      HOME="/home/$RUN_AS_USER"
+      export HOME
+    fi
+    log "handing over to the git-watch supervisor as $RUN_AS_USER"
+    exec gosu "$RUN_AS_USER" /bin/sh /usr/local/bin/moa-container-supervisor.sh
+  fi
+  log "handing over to the git-watch supervisor (current uid)"
+  exec /bin/sh /usr/local/bin/moa-container-supervisor.sh
+fi
+
 # 5. Privilege drop. Root phase only fixes ownership; the app itself
 # (better-sqlite3 included) needs no privilege beyond writing DATA_DIR
 # and TMPDIR, and /app stays root-owned read-only for the app user.

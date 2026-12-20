@@ -217,6 +217,13 @@ check "s10f local HOME: no bind defaults" test -z "$(probe ADMIN_HOST)$(probe AD
 check "s10f local HOME: no platform" test -z "$(probe PLATFORM)"
 check "s10f local HOME: no detection log" bash -c '! grep -q "Maritime detected" <<<"$1"' _ "$OUT"
 
+# git-watch mode guard: opting in without an upstream is a hard error,
+# before anything touches the repo or the data dir.
+make_layout "$WORK/s11"
+run_entrypoint MOHO_DATA_DIR="$VOL/mohobot-data" MOA_GIT_WATCH=1
+check "s11 git-watch without upstream fails fast" grep -q "MOA_GIT_WATCH=1 requires MOA_UPSTREAM" <<<"$ERR"
+check "s11 git-watch without upstream creates no repo" test ! -e "$VOL/app-repo"
+
 echo
 echo "docker-entrypoint.test.sh: $PASS passed, $FAIL failed"
 test "$FAIL" -eq 0

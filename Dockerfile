@@ -73,8 +73,13 @@ FROM node:22-bookworm-slim AS runtime
 # no USER directive: with USER node the entrypoint could not fix ownership
 # of an existing root-owned volume. `docker run --user node` is supported
 # when the volume is already node-owned; see docs/DEPLOY.md.
+# git + python3/make/g++: only needed by the opt-in git-watch mode
+# (MOA_GIT_WATCH=1) -- git for the update fetches, the toolchain so the
+# stage-worktree verify chain (npm ci incl. better-sqlite3, build,
+# typecheck, vitest) can run inside this image. Present unconditionally
+# so the mode is a pure env opt-in; the base stays debian bookworm slim.
 RUN apt-get update \
- && apt-get install -y --no-install-recommends ca-certificates gosu \
+ && apt-get install -y --no-install-recommends ca-certificates gosu git python3 make g++ \
  && rm -rf /var/lib/apt/lists/* \
  && mkdir -p /data/mohobot-data /data/tmp \
  && chown -R node:node /data
@@ -150,7 +155,11 @@ COPY data/admin/prompt-source.json data-seed/admin/prompt-source.json
 COPY data/admin/prompt-source-vc.json data-seed/admin/prompt-source-vc.json
 
 COPY scripts/docker-entrypoint.sh /usr/local/bin/docker-entrypoint.sh
-RUN chmod +x /usr/local/bin/docker-entrypoint.sh
+COPY scripts/container-supervisor.sh /usr/local/bin/moa-container-supervisor.sh
+COPY scripts/container-restart.sh /usr/local/bin/moa-container-restart.sh
+RUN chmod +x /usr/local/bin/docker-entrypoint.sh \
+             /usr/local/bin/moa-container-supervisor.sh \
+             /usr/local/bin/moa-container-restart.sh
 
 # Default admin port for local Docker use (app default 127.0.0.1:3210;
 # image ENV deliberately does not override it). On Maritime the

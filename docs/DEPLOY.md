@@ -52,8 +52,9 @@ dangerous confirmation + `confirmed=true` 才能从 dashboard 触发同一条
 `<dataDir>/update-task.json`、日志 `<dataDir>/logs/update-*.log`，
 `GET /api/v1/updates/progress/{task_id}` 查状态）。绝不静默自更新、
 绝不自动重启：更新完成后进程仍跑旧代码，重启是独立显式步骤。
-Docker/Maritime 镜像内无 git 树与 `scripts/`，apply 明示拒绝，
-升级靠重建镜像/平台重新部署。`POST /api/v1/pip/install` 恒拒绝：
+Docker/Maritime 镜像默认无 git 树，`npm run update` 的 apply 明示拒绝，
+升级靠重建镜像/平台重新部署；例外是 git-watch 容器模式（`MOA_GIT_WATCH=1`，
+应用改跑持久卷上的 git 克隆，能自行验证并应用更新，见 git-watch 一节）。`POST /api/v1/pip/install` 恒拒绝：
 Node 运行时无 Python 消费者，插件依赖走 npm。
 
 `POST /api/v1/system/restart` 同理默认拒绝；设
@@ -111,6 +112,29 @@ MOA_GIT_WATCH=1 MOA_GIT_WATCH_APPLY=1 pm2 start ecosystem.config.cjs  # 验证�
 拆坏）：`MOA_GIT_WATCH_APPLY=1`、
 `MOA_GIT_WATCH_RESTART`（JSON argv，默认 `["pm2","restart","moa"]`）、
 `MOA_GIT_WATCH_INTERVAL`（秒）、`MOA_GIT_WATCH_HEALTH_URL`。
+
+### git-watch 容器模式（Docker / Maritime，`MOA_GIT_WATCH=1` + `MOA_UPSTREAM`）
+
+容器里没有 pm2，镜像树本来也不带 .git——这个模式让应用改跑**持久卷上的
+git 克隆**（`MOA_REPO_ROOT`，默认 `/data/app-repo`），镜像只当引导：
+
+- 入口脚本检测 `MOA_GIT_WATCH=1`：克隆 `MOA_UPSTREAM`（私有仓库把只读
+  token 内嵌在 URL 里，走 env secret）到卷上，`npm ci` + `npm run build`，
+  然后以监管器跑 app 子进程 + git-watch 循环（`dist/git-watch-cli.js`，
+  编译产物，容器里不需要 tsx）。
+- 每个**新提交**仍在一次性 worktree 里跑完整验证链（npm ci → build →
+  typecheck → vitest），全过才 ff-merge 并重启容器内的 app 子进程
+  （`scripts/container-restart.sh` 信号子进程，监管器拉起；容器不退出，
+  平台不会重灌镜像）。健康检查打容器内 `127.0.0.1:$MOHO_ADMIN_PORT/health`。
+- 卷上的克隆 + `.git` 在平台重启后还在：重启引导时对齐 origin 分支即收敛，
+  已应用的更新不会丢。克隆树是生成的代码，用户状态仍在 `MOHO_DATA_DIR`。
+- 环境变量：`MOA_UPSTREAM`（必填）、`MOA_REPO_ROOT`、
+  `MOA_GIT_WATCH_BRANCH`（默认 main）、`MOA_GIT_WATCH_INTERVAL`（秒）、
+  `MOA_GIT_WATCH_APPLY=1`（默认开启，去掉则只验证不应用）、
+  `MOA_GIT_WATCH_RESTART`、`MOA_GIT_WATCH_HEALTH_URL`。
+- 代价：该模式运行时镜像带 git + 构建工具链；每次 boot（首个 boot 或
+  main 有新提交）多花 `npm ci` + build 的一两分钟；每个新更新要整链验证
+  一次（CPU/临时磁盘同上）。
 
 代价：每个新提交要真跑一次 `npm ci` → `build` → `typecheck` → `vitest`
 （约 1–2 分钟 CPU、约 250 MB 临时磁盘）。`--skip-tests` 去掉测试步骤（更快，
