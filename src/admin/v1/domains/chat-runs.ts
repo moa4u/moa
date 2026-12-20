@@ -687,9 +687,19 @@ async function* subscribeRun(
         if (event.type === 'end' || signal?.aborted) return;
       }
       if (run.status !== 'running') return;
-      await new Promise<void>((resolve) => {
-        wake = resolve;
-      });
+      // Keepalive: emit a ping frame every 15s while idle so buffering
+      // proxies and idle-timeout gateways do not cut the stream before
+      // the first segment. The client ignores unknown event types.
+      const first: 'event' | 'ping' = await Promise.race([
+        new Promise<'event'>((resolve) => {
+          wake = () => resolve('event');
+        }),
+        new Promise<'ping'>((resolve) => setTimeout(() => resolve('ping'), 15_000)),
+      ]);
+      if (first === 'ping') {
+        if (signal?.aborted) return;
+        yield { type: 'ping', data: '' };
+      }
     }
   } finally {
     signal?.removeEventListener('abort', onAbort);

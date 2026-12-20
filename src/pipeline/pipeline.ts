@@ -723,9 +723,16 @@ export class MessagePipeline {
       return;
     }
 
+    // Conversation-level persona fences the session: each persona id gets
+    // its own session/memory under the same conversation channel, so
+    // switching personas never bleeds one persona's greeting or history
+    // into another's turns.
+    const personaTag = this.#runContext.getStore()?.personaOverride
+      ? `#p:${this.#runContext.getStore()!.personaOverride!.id}`
+      : '';
     const key = {
       botId: sessionBotId(cfg),
-      channelId: effectiveSessionChannelId(cfg.session, message),
+      channelId: effectiveSessionChannelId(cfg.session, message) + personaTag,
       userId: message.author.id,
       ...(policy?.uniqueSession !== undefined
         ? { scope: policy.uniqueSession ? 'channel' as const : 'user' as const }

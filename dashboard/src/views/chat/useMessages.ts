@@ -627,8 +627,26 @@ export function useMessages(options: {
       } catch (error) {
         if (!abort.signal.aborted) {
           ensureBotVisible(connection);
-          appendError(connection.botRecord, error, 'connection_error');
-          console.error('Chat stream failed:', error);
+          // A 502/gateway cut after POST /chat usually means a buffering
+          // proxy dropped the SSE stream while the run continues
+          // server-side (runs are resumable). Refresh the session and let
+          // restoreActiveRun reattach silently; surface the error only
+          // when nothing came back after the bounded retries.
+          let recovered = false;
+          for (const delay of [2000, 6000, 12000, 20000, 20000]) {
+            await new Promise((resolve) => setTimeout(resolve, delay));
+            if (abort.signal.aborted) return;
+            await loadSessionMessages(connection.sessionId, true, false);
+            if (!connection.botRecord.content.isLoading) {
+              recovered = true;
+              break;
+            }
+            if (!isSessionRunning(connection.sessionId)) break;
+          }
+          if (!recovered) {
+            appendError(connection.botRecord, error, 'connection_error');
+            console.error('Chat stream failed:', error);
+          }
         }
       } finally {
         await finishSseConnection(connection, abort.signal.aborted);
