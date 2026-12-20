@@ -571,7 +571,13 @@ export class Runtime {
 
   /** Hot reload dispatcher. Failure keeps the previous version running. */
   async #onReload(event: ReloadEvent): Promise<void> {
-    if (event.kind === 'config') {
+    // A persona edit (<DATA_DIR>/characters/*.md) changes the resolved
+    // systemPrompt and personaRevision of every bot bound to it, so it must
+    // go through the same reload path as a YAML edit: loader.reload()
+    // re-resolves bound personas, and the per-bot JSON diff below restarts
+    // exactly the bots whose resolved config actually changed (persona
+    // revision fencing also starts a fresh session per persona version).
+    if (event.kind === 'config' || event.kind === 'character') {
       const next = await this.#loader.reload();
       discordChatLog.configure(next.global.chatLog);
       const enabled = new Map(next.bots.filter((config) => config.enabled).map((config) => [config.id, config]));
