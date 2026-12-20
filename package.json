@@ -18,6 +18,7 @@
     "preflight": "tsx scripts/preflight.ts",
     "check-update": "tsx scripts/update.ts --check-only",
     "update": "tsx scripts/update.ts",
+    "git-watch": "tsx scripts/git-watch.ts",
     "build": "node scripts/build.mjs",
     "typecheck": "tsc --noEmit",
     "test": "vitest run && npm run dashboard:test",

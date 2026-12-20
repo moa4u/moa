@@ -11,8 +11,8 @@ moa 内置一个最小的 MCP（Model Context Protocol, JSON-RPC 2.0）客户端
 | `src/mcp/types.ts` | MCP 类型 + `McpTransport` seam + 类型化 `McpError` |
 | `src/mcp/transport.ts` | 两个真实 transport：`StdioTransport`（子进程，换行分隔 JSON-RPC）、`HttpTransport`（`fetch` POST） |
 | `src/mcp/permissions.ts` | `McpToolPolicy`：工具名（或 `prefix.*`）→ 最低角色；**未覆盖的工具一律拒绝**（fail closed） |
-| `src/mcp/audit.ts` | 有界环形审计日志（默认 200 条），参数**先脱敏再落盘**（疑似密钥的键直接 `[REDACTED]`） |
-| `src/mcp/client.ts` | `McpClient`：`initialize` → `tools/list` → `tools/call`；**调用先过权限门再写审计，然后才碰 transport** |
+| `src/mcp/audit.ts` | 有界环形审计日志（默认 200 条，仅存进程内存、重启清空），参数**先脱敏再写入**（疑似密钥的键直接 `[REDACTED]`） |
+| `src/mcp/client.ts` | `McpClient`：`initialize` → `tools/list` → `tools/call`；**调用先过权限门（denied 记审计后抛错、不碰 transport），allowed/error 在 transport 返回后再记审计** |
 | `src/mcp/manager.ts` | `McpManager`：每个 server 一个 client，共享一份审计日志；单个 server 起不来不影响其它 |
 
 安全要点：被拒绝的调用**永远不会到达 transport**，且无论 allowed / denied /
@@ -44,8 +44,9 @@ mcp:
 ```
 
 - `transport: stdio` 需要 `command`（+ 可选 `args`/`env`/`cwd`）；`transport: http` 需要 `url`（+ 可选 `headers`）。
-- 省略 `policy` 时使用内置 `defaultPolicy`（`search.web` / `wiki.summary` / `songs.list` 允许 viewer+；`config.set` 与 `system.*` 需 admin）。
-- 配置走热重载；MCP 与其它 `data/config/*.yaml` 一样支持 `*.local.yaml` 覆盖。
+- `policy` 语义（2026-12-20 起）：**省略 = 内置 `defaultPolicy`**（`search.web` / `wiki.summary` / `songs.list` 允许 viewer+；`config.set` 与 `system.*` 需 admin；未覆盖的工具一律拒绝）；**显式 `[]` = 允许零个工具**（有意全拒，fail closed）。YAML 启动路径与 WebUI 写入路径同一语义：省略字段不再被 schema 补成空数组，仪表盘清空规则得到的就是"允许零工具"，重启后不再翻转（反之亦然）。
+  管理面视图（GET `/api/v1/mcp/servers`）把 `policy` 放在**顶层**且恒出现：规则数组原样、`[]` = 全拒、`null` = 未显式配置（默认策略）。编辑对话框只认顶层字段，保存时原样回传——存一次不会把策略丢回默认值。
+- MCP 服务器列表只在进程启动时读取一次（`McpManager` 在 `src/index.ts` 启动阶段构造并 `start()`）；直接改 `global.yaml` 的 `mcp:` 段**不会热生效**（热重载只分派 config/character/plugin 事件，不会 reconcile 运行中的 manager），需重启进程。要在运行中生效，用 WebUI「插件 → MCP」增删/启停服务器：v1 管理面持久化后由 `#applyMcpServers` 调 `McpManager.reconcile()`，逐个重连/关闭并刷新各 Bot 的工具表。MCP 与其它 `data/config/*.yaml` 一样支持 `*.local.yaml` 覆盖（WebUI 的改动写入 `global.local.yaml`）。
 
 ## 管理面（`src/admin/server.ts`，权限 + 审计）
 
@@ -58,12 +59,15 @@ mcp:
 
 上表旧 `/api/mcp/*` 为保留的 deprecated 兼容面（响应带
 `Deprecation: true`）；新调用走 v1 等价：`GET /api/v1/moho/mcp/policy`、
-`GET /api/v1/tools`、`GET /api/v1/moho/mcp/audit`、
-`POST /api/v1/moho/mcp/call`，权限/confirmation 与旧面一致。
+`GET /api/v1/moho/mcp/audit`、`POST /api/v1/moho/mcp/call`，权限/confirmation
+与旧面一致；工具清单看 `GET /api/v1/tools`（权限是 `tools.read`，同样 viewer 起，
+返回含 `origin: mcp` 的扁平工具项），服务器连接状态/错误看
+`GET /api/v1/mcp/servers`（`mcp.read`）。
 
-WebUI「MCP 工具」页（`mcp.read` 门控）展示策略/工具/审计；调用表单仅对
-`mcp.call` 可见。角色门控见 `src/admin/rbac.ts`：`mcp.read` 自 viewer 起，
-`mcp.call` 自 admin 起。
+WebUI 的「插件 → MCP」页（读接口 `mcp.read`、写接口 `mcp.write`）管理服务器与工具，
+「功能总览」面板展示默认策略与审计（`mcp.read`）；直调表单不做前端权限隐藏，
+提交时由服务端校验 `mcp.call`，无权限主体返回 403。角色门控见 `src/admin/rbac.ts`：
+`mcp.read` 自 viewer 起，`mcp.call` 自 admin 起。
 
 ## 对话模型接入
 

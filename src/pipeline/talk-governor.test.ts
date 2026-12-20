@@ -38,4 +38,28 @@ describe('TalkGovernor', () => {
     now += 3_600_001;
     expect(governor.decide(message(), social('natural group participation')).allowed).toBe(true);
   });
+
+  it('emits structured observation logs with budget, cooldown, and decision fields', () => {
+    const calls: Array<{ payload: Record<string, unknown>; msg?: string }> = [];
+    const logger = { debug(payload: Record<string, unknown>, msg?: string) { calls.push({ payload, msg }); } };
+    let now = 1000;
+    const governor = new TalkGovernor(
+      { enabled: true, hourlyBudget: 2, cooldownMs: 100, consecutiveLimit: 2, maxBackoffMs: 1000, backoffFactor: 2, governRoomQuestions: true, governPeerBanter: true },
+      { now: () => now, logger },
+    );
+    expect(governor.decide(message(), social('natural group participation'))).toMatchObject({ allowed: true, reason: 'allowed' });
+    expect(calls[0]?.msg).toBe('talk governor decision observed');
+    expect(calls[0]?.payload).toEqual({ channel: 'c', decision: 'allowed', allowed: true, budgetRemaining: 2, cooldown: 'clear' });
+    governor.commit('c');
+    expect(governor.decide(message(), social('natural group participation'))).toMatchObject({ allowed: false, reason: 'cooldown' });
+    expect(calls[1]?.payload).toEqual({ channel: 'c', decision: 'cooldown', allowed: false, budgetRemaining: 1, cooldown: 'cooldown' });
+    now += 3_600_001;
+    expect(governor.decide(message({ dm: true }), social('direct'))).toMatchObject({ allowed: true, reason: 'direct' });
+    expect(calls[2]?.payload).toEqual({ channel: 'c', decision: 'direct', allowed: true, budgetRemaining: 1, cooldown: 'clear' });
+  });
+
+  it('logs nothing when no logger is injected', () => {
+    const governor = new TalkGovernor({ enabled: true, hourlyBudget: 1, cooldownMs: 100, consecutiveLimit: 0, maxBackoffMs: 1, backoffFactor: 2, governRoomQuestions: false, governPeerBanter: false });
+    expect(() => governor.decide(message(), social('natural group participation'))).not.toThrow();
+  });
 });

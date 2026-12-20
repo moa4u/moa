@@ -526,10 +526,16 @@ const McpServerConfigSchema = z
     /** http: JSON-RPC endpoint. */
     url: z.string().optional(),
     headers: z.record(z.string()).default({}),
-    /** Per-server tool policy; empty = the built-in fail-closed default. */
+    /**
+     * Per-server tool policy. Omitted = the built-in fail-closed default
+     * (`defaultPolicy`: read-flavoured tools open to viewer+, mutating/system
+     * tools admin+). Explicit `[]` = allow nothing at all (an intentional
+     * "this server may not call any tool"). Every other rule not covered is
+     * denied regardless.
+     */
     policy: z
       .array(z.object({ pattern: z.string().min(1), minRole: z.enum(['viewer', 'operator', 'admin', 'developer']) }))
-      .default([]),
+      .optional(),
   })
   .strict();
 

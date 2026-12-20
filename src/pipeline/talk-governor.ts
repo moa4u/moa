@@ -1,4 +1,5 @@
 import type { MohoMessage } from '../core/types.js';
+import type { Logger } from '../core/logger.js';
 import type { SocialDecision } from './social-decision.js';
 import type { TalkGovernorChannelState, TalkGovernorStateStore } from './talk-governor-state.js';
 import { MemoryTalkGovernorStateStore } from './talk-governor-state.js';
@@ -25,14 +26,36 @@ export class TalkGovernor {
   readonly #config: TalkGovernorConfig;
   readonly #store: TalkGovernorStateStore;
   readonly #now: () => number;
+  readonly #logger?: Pick<Logger, 'debug'>;
 
-  constructor(config: TalkGovernorConfig, opts?: { now?: () => number; store?: TalkGovernorStateStore }) {
+  constructor(config: TalkGovernorConfig, opts?: { now?: () => number; store?: TalkGovernorStateStore; logger?: Pick<Logger, 'debug'> }) {
     this.#config = config;
     this.#now = opts?.now ?? Date.now;
     this.#store = opts?.store ?? new MemoryTalkGovernorStateStore();
+    this.#logger = opts?.logger;
   }
 
   decide(message: MohoMessage, social: SocialDecision): TalkGovernorDecision {
+    const decision = this.#decide(message, social);
+    // Passive timing-baseline observation: structured fields only, no message
+    // content, no persistence. A future timing-stack rework reads these logs.
+    if (this.#logger) {
+      const now = this.#now();
+      const state = this.#state(decision.channelId);
+      const cooldown = now < state.backoffUntil ? 'backoff' :
+        state.lastAt > 0 && now - state.lastAt < this.#config.cooldownMs ? 'cooldown' : 'clear';
+      this.#logger.debug({
+        channel: decision.channelId,
+        decision: decision.reason,
+        allowed: decision.allowed,
+        budgetRemaining: Math.max(0, this.#config.hourlyBudget - state.delivered.length),
+        cooldown,
+      }, 'talk governor decision observed');
+    }
+    return decision;
+  }
+
+  #decide(message: MohoMessage, social: SocialDecision): TalkGovernorDecision {
     const channelId = message.channel.id;
     if (!this.#config.enabled) return { allowed: true, reason: 'disabled', channelId };
     if (message.channel.dm || message.mentionsBot || social.reason === 'direct') return { allowed: true, reason: 'direct', channelId };

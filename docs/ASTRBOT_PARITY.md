@@ -2,22 +2,26 @@
 
 > **历史文档（2026-12-19 起）**：moa 已改名并自研 dashboard（学 AOSP
 > SystemUI），旧 AstrBot 移植版前端已删除，moa 不再跟踪 AstrBot 后续
-> 版本。本文保留为 2026-12-13 对照批的记录，不再更新 parity；现行
+> 版本。本文保留为 AstrBot 对照批（截至 4.28）的记录，2026-12-20
+> 仅同步注册表与验收数字；现行
 > 设计与兼容面说明见 `docs/SYSTEMUI_DESIGN.md`，来源与许可见根
 > `README.md`。
 
-核对日期：2026-12-13（docs-final2 终刷），最终基线提交 `b7b5108`。
-数字为该基线实测（三个 gen `--check` + `gen-openapi.mjs` 的
-`collectV1Routes` 静态提取逐域实算 + `degraded-ratchet.json` +
-acceptance 爬虫 421 路由复跑 PASS；后端 vitest 全量与
-`dashboard:test` 未在本包复跑，见文末验收）；并行包落地后数字会变，
+核对日期：2026-12-20（HEAD `533a19e4`）；历史基线：2026-12-13
+docs-final2（`b7b5108`，421 路由 = real 415 / degraded 6）与同日
+AstrBot 4.28 对照批（430 = real 410 / degraded 20）。
+数字为 HEAD 实测（三个 gen `--check` + `gen-openapi.mjs` 的
+`collectV1Routes` 静态提取逐域实算 + `degraded-ratchet.json`）；
+acceptance 爬虫 HEAD 未复跑，最近一次为 b7b5108 基线，后端 vitest
+243 文件 / 2215 用例、`dashboard:test` 110 用例通过（2026-12-20 实测）。
 更新时请连同基线 commit 一起改。
 历史基线：363 路由 / 棘轮 44（`8bfaeb9`，2026-12-12 docs-final）→
 392 路由 / 棘轮 40（acceptance-final）→ 421 路由 / 棘轮 31
 （`f811940`，docs-refresh2）→ 421 路由 / 棘轮 8（acceptance-fix）→
-421 路由 / 棘轮 6（本最终基线）；
+421 路由 / 棘轮 6（b7b5108）→ 430 路由 / 棘轮 20（4.28 对照批，
+HEAD `533a19e4`）；
 棘轮历史峰值 322（框架期）→ 243（integration wire 1）→ 140 → 133 →
-… → 31 → 8 → 6。
+… → 31 → 8 → 6 → 18（诚实化修订）→ 20（4.28 对照批）。
 本文数字均按该提交的代码逐项核对；与代码不一致时以代码为准，并请顺手修本文。
 **2026-12-13 诚实化修订（fix/registry-honesty，基线 `9b4a236` 之上）**：
 复审发现 real 标签注水 12 条——plugins/market×2、plugin-sources 列表
@@ -182,42 +186,49 @@ chat/schedules 契约、DATA_DIR/SEED_DIR，见 DEPLOY.md）；confirmation 链�
 域文件；`degraded-all.ts` 兜底已清零（生成文件只剩空清单，0 条）。
 legacy 形状兜底 `src/admin/astrbot-v1.ts` 已删除、legacy 域已清空
 （`domains/legacy.ts` 注册 0 条；只剩域文件注释引用），旧 `/api`
-迁移的 v1 侧已完成：moa 专属域 `/api/v1/moho/*` 74 条全 real
-（旧后端路由本身一条未删，见下文退场标准）。最终基线 `b7b5108`
-实测（gen 脚本静态提取逐域实算 + acceptance 爬虫 registry 段一致）：
+迁移的 v1 侧已完成：moa 专属域 `/api/v1/moho/*` 75 条全 real
+（旧后端路由退役进展见下文退场标准）。HEAD `533a19e4`
+实测（gen 脚本静态提取逐域实算；acceptance 爬虫 HEAD 未复跑；
+b7b5108 基线数字标注为历史）：
 
-- **注册表 421 条 = real 415 / degraded 6 / unsupported 0**
-  （transport：json 389、sse 5、multipart 12、ws 3、binary 12；
-  risk：read 193、reversible 44、impact 121、dangerous 63；
-  327 条唯一 `/api/v1/*` 路径）。
+- **注册表 430 条 = real 410 / degraded 20 / unsupported 0**
+  （HEAD `533a19e4`，2026-12-20 实测；transport：json 396、sse 5、
+  multipart 12、ws 3、binary 14；
+  risk：read 199、reversible 44、impact 124、dangerous 63；
+  335 条唯一 `/api/v1/*` 路径）。b7b5108 基线为 421 = real 415 /
+  degraded 6（json 389、binary 12、multipart 12、sse 5、ws 3；
+  read 193、impact 121、dangerous 63、reversible 44；327 条路径）。
 - **SDK 差集零**：生成 client 334 个操作（249 条唯一路径）全部已登记
   （334/334，acceptance 爬虫 `sdk.missing=0`）；注册表比 SDK 多
-  87 条 extra = moho/* 74 条 + 其余 13 条 moa 自有/别名路由
+  96 条 extra = moho/* 75 条 + 其余 21 条 moa 自有/别名路由
   （auth/me、auth/account×2、bots restart、chat/tts、
   knowledge-bases search/bindings×4、providers/enabled（real 别名，
   与 PATCH 共用启停 handler）、providers/default、
-  providers/embedding-dimension (GET)、t2i/render）。
-  `gen-degraded-all --check` 输出 `sdk=334 degraded=0 ratchet=6`：
+  providers/embedding-dimension (GET)、t2i/render、plugins page
+  assets×2、sessions 列表/provider/service PATCH×3、subagents
+  available-tools + config×2）。
+  `gen-degraded-all --check` 输出 `sdk=334 degraded=0 ratchet=20`：
   已无未实现 SDK 路由靠兜底登记，剩余 degraded 全部是域文件内显式标注。
-- **棘轮 6**（`src/admin/v1/degraded-ratchet.json` count=6，
-  expires 2027-01-31）= 全部 degraded 6 + unsupported 0，只许缩小
-  （历史 322→6）。
+- **棘轮 20**（`src/admin/v1/degraded-ratchet.json` count=20，
+  expires 2027-01-31）= 全部 degraded 20 + unsupported 0，只许缩小
+  （历史 322→20；b7b5108 基线为 6，诚实化修订 6→18、4.28 对照批
+  18→20）。
 - 三个生成脚本 `--check` 在本基线全绿（barrel / degraded / openapi，
-  openapi v1 段 421 操作；`docs/openapi.yaml` 全 spec 538 操作 /
-  433 路径 = 旧 `/api` 段 117 操作 / 106 路径 + v1 段 421 / 327），
-  且已在 CI contracts job 阻塞；acceptance 爬虫本基线 PASS
-  （failedRoutes=0，见文末验收）。
+  openapi v1 段 430 操作；`docs/openapi.yaml` 全 spec 446 操作 /
+  351 路径 = 保留 deprecated 旧 `/api` 段 16 操作 / 16 路径 + v1 段
+  430 / 335），且已在 CI contracts job 阻塞；acceptance 爬虫 HEAD
+  未复跑（最近一次为 b7b5108 基线 PASS，failedRoutes=0，见文末验收）。
 
 逐域（按路径首段实测，total = real/degraded/unsupported）：
 
 | 域（路径首段） | total | real | degraded | unsupported | 备注 |
 |---|---:|---:|---:|---:|---|
-| plugins | 57 | 55 | 2 | 0 | 本地插件列表/详情/配置/上传+github/url/git 受控 clone（默认 disabled）安装、市场空集（无市场、AstrBot 插件为 Python 不兼容）、extensions×5（`registerHttpRoute`）、source 绑定、log-level 真生效，全 real |
+| plugins | 57 | 55 | 2 | 0 | 本地插件列表/详情/配置/上传+github/url/git 受控 clone（默认 disabled）安装、市场空集（无市场、AstrBot 插件为 Python 不兼容）、extensions×5（`registerHttpRoute`）、source 绑定、log-level 真生效，除市场 market×2 外全 real |
 | chat | 35 | 35 | 0 | 0 | 会话/threads/projects CRUD + 流式 runs + transcriptions/tts + chat/ws 真 WebSocket + workspace 文件 + views 快照与 views actions/outcome×2，全 real |
 | skills | 24 | 24 | 0 | 0 | 本地 skill 包（SKILL.md/zip 上传、文件、启停、opt-in prompt 注入）+ Neo 9 条本地候选/发布流水线（手动提交/inbox sync、evaluate/promote/rollback 真落盘，无远程 Neo 源），全 real |
 | knowledge-bases | 20 | 20 | 0 | 0 | CRUD/文档/chunks/import/retrieve/bindings 全 real；embedding chunk 向量索引+混合检索已 runtime 消费 |
 | providers | 18 | 18 | 0 | 0 | 全 real；旧别名 `POST providers/enabled` 已翻 real（与 PATCH 共用启停 handler）。provider 类型 runtime 消费：chat/embedding/tts/stt/rerank/decision 均已接线（decision 为 opt-in message planner，probe 真发最小 decision 请求），无 stored-only 类型 |
-| moho | 74 | 74 | 0 | 0 | moa 专属域（world/device/affinity/memory/jargon/models/users/sessions/tokens/audit/guild/tasks/config 发布/mcp policy·audit·call/extensions/debug capabilities 等），registry-only extra，旧 `/api` 对应面已全补齐（旧路由未删） |
+| moho | 75 | 75 | 0 | 0 | moa 专属域（world/device/affinity/memory/jargon/models/users/sessions/tokens/audit/guild/tasks/config 发布/mcp policy·audit·call/extensions/debug capabilities、features 等），registry-only extra，旧 `/api` 对应面已全补齐（旧路由退役进展见 OLD_API_RETIREMENT） |
 | bots | 14 | 14 | 0 | 0 | Discord-only 平台/网关，写路径真落盘（停用单 bot 无 stop 能力，明确 409） |
 | backups | 14 | 14 | 0 | 0 | 含分片上传/自动备份 |
 | provider-sources | 14 | 14 | 0 | 0 | |
@@ -255,51 +266,63 @@ legacy 形状兜底 `src/admin/astrbot-v1.ts` 已删除、legacy 域已清空
 | system | 1 | 0 | 1 | 0 | system/restart opt-in 受控、默认关，degraded（`MOHO_ALLOW_DASHBOARD_RESTART=1` + confirmation + confirmed） |
 | pip | 1 | 0 | 1 | 0 | pip/install degraded（Node 无 Python 消费者，明确错误 + 替代路径） |
 
-全 real 的域（路径首段）：除 plugin-sources（1/5）、bot-types（1/2）、
-pip（0/1）外全部全 real——plugins、chat、skills、knowledge-bases、
-providers、moho、bots、backups、provider-sources、stats、files、mcp、
-personas、auth、t2i、conversations、config-profiles、sessions、
-agent-configs、cron、updates、api-keys、system-config、config-routes、
-session-groups、trace、persona-folders、logs、commands、tools、file、
-im、changelogs、webhooks、agent-runtimes、unified-chat、live-chat、
-system。
+全 real 的域（路径首段）：除 plugins（55/57）、subagents（1/3）、
+updates（3/5）、agent-configs（0/5）、plugin-sources（0/5）、
+bot-types（1/2）、agent-runtimes（0/1）、system（0/1）、pip（0/1）
+外全部全 real——chat、skills、knowledge-bases、providers、moho、
+bots、backups、provider-sources、stats、files、mcp、personas、auth、
+t2i、conversations、config-profiles、sessions、cron、api-keys、
+system-config、config-routes、session-groups、trace、persona-folders、
+logs、commands、tools、file、im、changelogs、webhooks、
+unified-chat、live-chat。
 本轮后段翻 real 的面：skills/neo 9（本地候选/发布流水线）、TOTP
 setup/recovery（RFC 6238 + 恢复码 + 登录第二因子）、plugins/
 extensions 5（`registerHttpRoute`）、chat views actions/outcome 2、
-updates/core+dashboard 与 system/restart（opt-in 受控）、
 `POST providers/enabled` 别名、plugins/{id}/source 绑定、
 plugins/install/git（受控 clone、默认 disabled）、live-chat/ws
-（语音管线）；legacy `astrbot-v1.ts` 已删除、legacy 域清空。
+（语音管线）；updates/core+dashboard 与 system/restart 为 opt-in
+受控、诚实规则下仍标 degraded；legacy `astrbot-v1.ts` 已删除、
+legacy 域清空。
 更早已翻 real 的面：skills 本地包、trace、webhooks、chat WS
 （chat/ws + unified-chat/ws）、TTS（chat/tts）、embedding（knowledge
 chunk 向量索引+混合检索、embedding-dimension 真测）、decision
 （opt-in planner）、ModelScope sync、im/messages 真投递、ghproxy/pypi
 测速、plugins log-level、chat workspace/views 快照。
 
-剩余 degraded 6 + unsupported 0 = 棘轮 6，全部有意诚实 degraded，
-逐条处置如下（与 `degraded-ratchet.json` 逐条对应；均明确错误 +
-替代路径，不假装成功）：
+剩余 degraded 20 + unsupported 0 = 棘轮 20，全部有意诚实 degraded，
+逐条处置如下（与 `degraded-ratchet.json` 逐条对应；均明确错误或
+空态 + 替代路径，不假装成功）：
 
 | 路由 | 卡点 / 替代路径 |
 |---|---|
-| `POST /api/v1/plugin-sources`、`PUT /api/v1/plugin-sources`、`DELETE /api/v1/plugin-sources/by-id`、`DELETE /api/v1/plugin-sources/{source_id}`（4，plugin-sources 写面） | 无插件市场/index 消费者，来源存了也不会被 fetch/check，不存假状态（读面为 real 空集）；单插件更新源走 `POST /api/v1/plugins/{plugin_id}/source` 绑定（real）、update 真消费 |
+| `GET /api/v1/plugin-sources` + `POST /api/v1/plugin-sources`、`PUT /api/v1/plugin-sources`、`DELETE /api/v1/plugin-sources/by-id`、`DELETE /api/v1/plugin-sources/{source_id}`（5，plugin-sources 列表恒空 + 写面 4） | 无插件市场/index 消费者，来源存了也不会被 fetch/check，不存假状态（列表为空态）；单插件更新源走 `POST /api/v1/plugins/{plugin_id}/source` 绑定（real）、update 真消费 |
+| `GET /api/v1/plugins/market`、`GET /api/v1/plugins/market/categories`（2） | 无市场数据源；AstrBot 插件为 Python 不兼容，明确空集 |
+| `GET/POST /api/v1/agent-configs`、`GET/PUT/DELETE /api/v1/agent-configs/{config_id}`（5） | 无子 Agent 执行器，配置可落盘但不执行，诚实 degraded |
+| `GET/PUT /api/v1/subagents/config`（2） | 同上（无子 Agent 执行器）；`available-tools` 目录为 real |
+| `POST /api/v1/updates/core`、`POST /api/v1/updates/dashboard`（2） | 自更新 opt-in 受控、默认关（`MOHO_ALLOW_DASHBOARD_UPDATE=1` + confirmation），check/releases/progress 为 real |
+| `POST /api/v1/system/restart`（1） | opt-in 受控、默认关（`MOHO_ALLOW_DASHBOARD_RESTART=1` + confirmation） |
+| `GET /api/v1/agent-runtimes`（1） | 无子 Agent 执行器，运行时列表为空态 |
 | `POST /api/v1/bot-types/{bot_type}/registration`（1） | Discord 无扫码/设备码注册流；start/poll 409 带结构化指引（Developer Portal 建应用、token 走 env、创建走 `POST /api/v1/bots`），明文 token 400 拒绝不回显 |
 | `POST /api/v1/pip/install`（1） | moa 是 Node 运行时，无 Python/pip 消费者；依赖走 npm，明确错误说明 |
 
 ## 旧 /api（非 v1）退场标准
 
-现状（最终基线 `b7b5108` 实测）：`src/admin/route-policy.ts` 手写
+现状（b7b5108 基线实测；此后旧 `/api` 已退役 101 操作，当前保留
+11 条 deprecated legacy policy 操作 + 5 条 bootstrap = 16 操作，
+见 `src/admin/openapi-contract.test.ts` 与 OLD_API_RETIREMENT）：
+`src/admin/route-policy.ts` 手写
 `BASE_ROUTE_POLICIES` 108 条旧 `/api/*` policy（展开为 112 个操作，
 加不进 policy 的 bootstrap 5 条，旧面共 117 操作 / 106 路径，与
-openapi.yaml 旧段一致；与从 v1 注册表派生的 421 条策略拼接；
+b7b5108 的 openapi.yaml 旧段一致；与从 v1 注册表派生的 430 条策略拼接；
 逐条处置与前端调用面计数见 `docs/OLD_API_RETIREMENT.md`）。
-v1 侧迁移已完成：moa 专属域 `/api/v1/moho/*` 74 条全 real，
+v1 侧迁移已完成：moa 专属域 `/api/v1/moho/*` 75 条全 real，
 C 类补面清零；前端残余旧调用只剩 SessionsPage `opsChatLogRead` 1 处
 真调用（B 类）+ confirmation 发行（D 类保留例外），专属页其余已迁 v1
 （grep `mohoApi.` 实测，见 OLD_API_RETIREMENT）。
 `POST /api/confirmations` 仍是 confirmation nonce 的签发口（前端自动
 补 nonce 与 API-key 通道都依赖它，见 ADMIN_API）。
-但旧后端路由**一条未删**：删除门槛（无前端调用 + 有 v1 等价 +
+但旧后端路由仍保留 16 操作（11 条 deprecated policy + 5 条 bootstrap）：
+删除门槛（无前端调用 + 有 v1 等价 +
 确认无外部调用方 + policy/OpenAPI/契约同步）尚未满足。退场完成前
 不要按「旧接口已删除」写文档。
 
@@ -320,10 +343,13 @@ C 类补面清零；前端残余旧调用只剩 SessionsPage `opsChatLogRead` 1 
 - 每个导航入口点开不报错、无死按钮、无裸 JSON 倾倒。
 - 前端调用的 `/api/v1/*` 无 404/403：必须有 real 实现或显式 degraded 空状态
   （SDK 差集零已保证登记面；acceptance 爬虫逐条验证行为面）。
-- 最终基线 `b7b5108`（2026-12-13，docs-final2）实测：三个 gen
-  `--check` 全绿（`sdk=334 degraded=0 ratchet=6`、barrel
-  up to date、openapi v1 段 421 操作；全 spec 538 操作 / 433 路径）。
-- acceptance 爬虫本基线复跑（421 路由）**PASS**：passed=209 /
+- HEAD `533a19e4`（2026-12-20）实测：三个 gen
+  `--check` 全绿（`sdk=334 degraded=0 ratchet=20`、barrel
+  up to date、openapi v1 段 430 操作；全 spec 446 操作 / 351 路径）。
+  b7b5108 基线（2026-12-13，docs-final2）为 `ratchet=6`、
+  openapi v1 段 421 操作（全 spec 538 操作 / 433 路径）。
+- acceptance 爬虫 HEAD 未复跑；最近一次为 b7b5108 基线（421 路由）
+  **PASS**：passed=209 /
   acceptable=212 / **failedRoutes=0，退出码 0**，payload fixtures
   22/22；real 415 条 success 205 / acceptable 210 / failed 0；
   WS 101×3（chat / unified-chat / live-chat 真握手验证）；
@@ -331,11 +357,11 @@ C 类补面清零；前端残余旧调用只剩 SessionsPage `opsChatLogRead` 1 
   409×24、422×5。历史：421 早期基线（`f811940`）爬虫曾
   passed=211 / acceptable=200 / failedRoutes=10，392 路由基线
   PASS（passed=210 / acceptable=182 / failed=0），均已过期。
-- 后端 vitest 全量与 `dashboard:test` 未在本包复跑，不要把历史
-  数字写成当前基线实测。历史：392 路由基线（acceptance-final，
-  2026-12-12）vitest 217 文件 / 1858 用例全绿；`f811940` 基线
-  `dashboard:test` 180/180；更早的 363 基线数字（vitest 1844
-  用例 4 红、爬虫 failedRoutes=5）已过期，仅作历史。
+- 后端 vitest 243 文件 / 2215 用例、`dashboard:test` 110 用例通过
+  （HEAD `533a19e4`，2026-12-20 实测）。历史：392 路由基线
+  （acceptance-final，2026-12-12）vitest 217 文件 / 1858 用例全绿；
+  `f811940` 基线 `dashboard:test` 180/180；更早的 363 基线数字
+  （vitest 1844 用例 4 红、爬虫 failedRoutes=5）已过期，仅作历史。
 
 ## 未验证 / 待决策清单
 

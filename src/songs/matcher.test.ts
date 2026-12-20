@@ -70,6 +70,17 @@ describe('formatSongBlock', () => {
     expect(block).toContain('啦啦歌词');
   });
 
+  it('appends the Bilibili share link when a BV id is present', () => {
+    const block = formatSongBlock(detail('达拉崩吧'));
+    expect(block).toContain('试听链接：https://www.bilibili.com/video/BV1xx411c7mD');
+  });
+
+  it('omits the share link when the BV id is missing or malformed', () => {
+    expect(formatSongBlock({ ...detail('X'), bvid: undefined })).not.toContain('试听链接');
+    expect(formatSongBlock({ ...detail('X'), bvid: 'av170001' })).not.toContain('试听链接');
+    expect(formatSongBlock({ ...detail('X'), bvid: 'BV12' })).not.toContain('试听链接');
+  });
+
   it('skips empty credit fields', () => {
     const block = formatSongBlock(detail('X'));
     expect(block).not.toContain('作词');

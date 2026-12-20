@@ -68,4 +68,22 @@ describe('social decision', () => {
       .toMatchObject({ action: 'reply', reason: 'peer rp character interjected' });
     expect(decideSocially(summon, { recentReplies: 3, energy: .7, stress: .1 }).action).toBe('ignore');
   });
+
+  it('emits structured observation logs with channel, decision, and reason bucket', () => {
+    const calls: Array<{ payload: Record<string, unknown>; msg?: string }> = [];
+    const logger = { debug(payload: Record<string, unknown>, msg?: string) { calls.push({ payload, msg }); } };
+    const observe = (content: string, opts: Partial<MohoMessage> = {}, input?: Parameters<typeof decideSocially>[1]) =>
+      decideSocially(msg(content, opts), input, logger);
+
+    observe('在吗', { mentionsBot: true });
+    observe('这个功能怎么用？');
+    observe('我昨天去看了演唱会', {}, { recentReplies: 0, energy: .7, stress: .1, proactiveParticipation: true, proactiveRoll: 0.01 });
+    observe('哈哈');
+    expect(calls).toHaveLength(4);
+    expect(calls.map((call) => call.msg)).toEqual(Array(4).fill('social decision observed'));
+    expect(calls[0]?.payload).toEqual({ channel: 'c', decision: 'reply', reasonBucket: 'directSummon', reason: 'direct' });
+    expect(calls[1]?.payload).toEqual({ channel: 'c', decision: 'reply', reasonBucket: 'roomQuestion', reason: 'group question' });
+    expect(calls[2]?.payload).toEqual({ channel: 'c', decision: 'reply', reasonBucket: 'proactive', reason: 'natural group participation' });
+    expect(calls[3]?.payload).toEqual({ channel: 'c', decision: 'ignore', reasonBucket: 'filter', reason: 'low-information social echo' });
+  });
 });

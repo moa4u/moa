@@ -132,6 +132,176 @@ export function nextImportedPersonaId(existingIds, baseId) {
   return { id: candidate, renamed: true };
 }
 
+/* ------------------------------------------------- persona import files */
+
+/** Same id normalization the backend applies (src/characters/import.ts). */
+export function normalizePersonaImportId(value) {
+  return asString(value)
+    .toLowerCase()
+    .replace(/[^a-z0-9\u4e00-\u9fff_-]+/g, '-')
+    .replace(/^-|-$/g, '');
+}
+
+const PERSONA_HEADING = /^#[ \t]+(.+?)[ \t]*$/;
+
+function fileNameStem(fileName) {
+  const base = asString(fileName).split(/[\\/]/).pop();
+  return asString(base).replace(/\.[^./\\]*$/, '').trim();
+}
+
+function firstText(...values) {
+  for (const value of values) {
+    if (typeof value === 'string' && value.trim()) return value.trim();
+  }
+  return '';
+}
+
+/** SillyTavern-style card fields concatenated into one system prompt. */
+function cardSections(card) {
+  const sections = [
+    ['Description', card.description],
+    ['Personality', card.personality],
+    ['Scenario', card.scenario],
+    ['Example dialogues', card.mes_example],
+    ['Post-history instructions', card.post_history_instructions],
+  ];
+  return sections
+    .map(([label, value]) => {
+      const text = asString(value).trim();
+      return text ? `${label}:\n${text}` : '';
+    })
+    .filter(Boolean)
+    .join('\n\n');
+}
+
+/** One JSON card -> { id, name, prompt, beginDialogs }. */
+function normalizePersonaCard(raw, fileName) {
+  const card = isRecord(raw) ? raw : {};
+  const data = isRecord(card.data) ? card.data : card;
+  const name =
+    firstText(data.name, card.name, data.char_name, card.char_name, data.persona_id, card.persona_id) ||
+    fileNameStem(fileName);
+  const explicit = firstText(data.system_prompt, card.system_prompt, data.prompt, card.prompt);
+  const prompt = explicit || cardSections(data) || cardSections(card);
+  const idSource = firstText(data.persona_id, card.persona_id, data.id, card.id, name);
+  const dialogs = Array.isArray(data.begin_dialogs)
+    ? data.begin_dialogs
+    : Array.isArray(card.begin_dialogs)
+      ? card.begin_dialogs
+      : [];
+  return {
+    id: normalizePersonaImportId(idSource),
+    name,
+    prompt,
+    beginDialogs: dialogs.filter((line) => typeof line === 'string'),
+  };
+}
+
+/**
+ * Parse one uploaded file:
+ * - .md/.txt: first `# Name` heading is the name, the whole file is the prompt
+ *   (the catalog keeps a leading heading as the stored body);
+ * - .json: persona export `{persona_id, system_prompt, begin_dialogs}`,
+ *   SillyTavern v1/v2 cards (`description/personality/scenario/mes_example`),
+ *   or a JSON array of either.
+ */
+export function parsePersonaText(text, fileName = '') {
+  const content = asString(text).replace(/^\uFEFF/, '').trim();
+  if (!content) return { items: [], error: 'empty-file' };
+  const looksJson = /\.json$/i.test(asString(fileName)) || /^[[{]/.test(content);
+  if (!looksJson) {
+    const heading = content
+      .split(/\r?\n/)
+      .map((line) => PERSONA_HEADING.exec(line))
+      .find(Boolean);
+    const name = (heading?.[1] ?? '').trim() || fileNameStem(fileName);
+    return {
+      items: [{ id: normalizePersonaImportId(name), name, prompt: content, beginDialogs: [] }],
+    };
+  }
+  let parsed;
+  try {
+    parsed = JSON.parse(content);
+  } catch {
+    return { items: [], error: 'invalid-json' };
+  }
+  const records = Array.isArray(parsed)
+    ? parsed
+    : isRecord(parsed) && Array.isArray(parsed.items)
+      ? parsed.items
+      : [parsed];
+  const items = records.filter(isRecord).map((card) => normalizePersonaCard(card, fileName));
+  return items.length ? { items } : { items: [], error: 'invalid-json' };
+}
+
+/** Validation problems a parsed item would hit on the backend; empty = valid. */
+export function personaImportIssues(item) {
+  const issues = [];
+  const name = asString(item?.name).trim();
+  if (!name) issues.push('missing-name');
+  else {
+    if (name.length > 100) issues.push('name-too-long');
+    if (/[\u0000-\u001f\u007f]/.test(name)) issues.push('name-invalid');
+  }
+  const prompt = asString(item?.prompt);
+  const trimmed = prompt.trim();
+  if (!trimmed) issues.push('missing-prompt');
+  else if (trimmed.length < 20) issues.push('prompt-too-short');
+  else if (prompt.length > 100000) issues.push('prompt-too-long');
+  return issues;
+}
+
+/** Files [{ name, text }] -> preview rows (ready | error) for the import dialog. */
+export function parsePersonaImportFiles(files) {
+  const rows = [];
+  for (const file of asArray(files)) {
+    const fileName = asString(file?.name ?? file?.fileName);
+    const parsed = parsePersonaText(asString(file?.text), fileName);
+    if (parsed.error) {
+      rows.push({
+        fileName,
+        name: '',
+        id: '',
+        promptLength: 0,
+        beginDialogs: [],
+        status: 'error',
+        errors: [parsed.error],
+        item: null,
+      });
+      continue;
+    }
+    for (const item of parsed.items) {
+      const issues = personaImportIssues(item);
+      rows.push({
+        fileName,
+        name: item.name,
+        id: item.id || normalizePersonaImportId(item.name),
+        promptLength: item.prompt.trim().length,
+        beginDialogs: item.beginDialogs,
+        status: issues.length ? 'error' : 'ready',
+        errors: issues,
+        item:
+          issues.length
+            ? null
+            : {
+                ...(item.id ? { id: item.id } : {}),
+                name: item.name,
+                prompt: item.prompt,
+                ...(item.beginDialogs.length ? { begin_dialogs: item.beginDialogs } : {}),
+              },
+      });
+    }
+  }
+  return rows;
+}
+
+/** Ready rows -> the `items` payload accepted by characters/import. */
+export function personaImportItems(rows) {
+  return asArray(rows)
+    .filter((row) => row?.status === 'ready' && row.item)
+    .map((row) => row.item);
+}
+
 /* ------------------------------------------------------------- reorder */
 
 /**

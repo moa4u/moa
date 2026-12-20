@@ -300,8 +300,9 @@ describe('McpManager.reconcile (live apply)', () => {
     const { manager, created } = liveHarness([alpha]);
     await manager.start();
     expect(created).toHaveLength(1);
-    // Same config with schema defaults filled in: no reconnect.
-    const same = await manager.reconcile([{ ...alpha, enabled: true, env: {}, headers: {}, policy: [] }]);
+    // Same config with schema defaults filled in (policy now optional: an
+    // omitted policy stays omitted rather than parsing to []): no reconnect.
+    const same = await manager.reconcile([{ ...alpha, enabled: true, env: {}, headers: {} }]);
     expect(same.applied).toBe(true);
     expect(created).toHaveLength(1);
     expect(created[0]!.transport.closed).toBe(false);
@@ -374,5 +375,61 @@ describe('McpManager.reconcile (live apply)', () => {
     expect(result.applied).toBe(false);
     expect(result.servers[0]!.error).toContain('stopped');
     expect(created).toHaveLength(1);
+  });
+});
+
+describe('McpManager policy semantics (omitted vs explicit [])', () => {
+  const viewerSearchConfigs = (policy?: McpServerConfig['policy']): McpServerConfig[] => [{
+    id: 'probe',
+    transport: 'http',
+    url: 'https://probe.example/rpc',
+    ...(policy !== undefined ? { policy } : {}),
+  }];
+
+  function probeManager(policy?: McpServerConfig['policy']): { manager: McpManager; transport: FakeTransport } {
+    const transport = server({
+      'tools/list': () => ({ tools: [{ name: 'search.web', description: 'Search the web' }, { name: 'config.set', description: 'Mutate config' }] }),
+    });
+    const manager = new McpManager({
+      servers: viewerSearchConfigs(policy),
+      logger: createNullLogger(),
+      audit: new McpAuditLog(),
+      transportFactory: () => transport,
+    });
+    return { manager, transport };
+  }
+
+  it('applies the built-in defaultPolicy when policy is omitted: viewer reads, admin mutates, unknown denied', async () => {
+    const { manager } = probeManager(undefined);
+    await manager.start();
+    // defaultPolicy opens read-flavoured tools to viewer+.
+    const read = await manager.callTool('probe', 'search.web', { q: 'mohobot' }, viewer);
+    expect(read.content.filter(isTextContent).map((part) => part.text)).toEqual(['called search.web']);
+    // config.set is admin+ under defaultPolicy.
+    const mutate = await caught(manager.callTool('probe', 'config.set', {}, viewer));
+    expect((mutate as McpError).code).toBe('denied');
+  });
+
+  it('treats an explicit [] as allow-nothing even for developer', async () => {
+    const { manager } = probeManager([]);
+    await manager.start();
+    const read = await caught(manager.callTool('probe', 'search.web', { q: 'mohobot' }, { id: 'u1', role: 'developer' }));
+    expect((read as McpError).code).toBe('denied');
+    const entries = manager.audit();
+    expect(entries[0]).toMatchObject({ tool: 'search.web', outcome: 'denied' });
+  });
+
+  it('configKey: flipping omitted <-> explicit [] is a real change that reconnects', async () => {
+    const { manager, transport } = probeManager(undefined);
+    await manager.start();
+    const before = transport.countOf('initialize');
+
+    // Same config (policy still omitted): unchanged, no re-handshake.
+    await manager.reconcile(viewerSearchConfigs(undefined));
+    expect(transport.countOf('initialize')).toBe(before);
+
+    // Explicit [] is a different config: the server reconnects.
+    await manager.reconcile(viewerSearchConfigs([]));
+    expect(transport.countOf('initialize')).toBe(before + 1);
   });
 });

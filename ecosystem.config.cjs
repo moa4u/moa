@@ -77,5 +77,40 @@ module.exports = {
       out_file: `${LOG_DIR}/moa-out.log`,
       error_file: `${LOG_DIR}/moa-err.log`,
     },
+    // Optional GitHub auto-update watcher (src/git-watch.ts). Off unless
+    // MOA_GIT_WATCH=1 is set at `pm2 start` time: it fetches, verifies the new
+    // commit in a temp worktree and only then merges + restarts `moa`. Set
+    // MOA_GIT_WATCH_APPLY=1 to let a verified commit go live; without it the
+    // watcher verifies and records the result but never touches the running
+    // process. MOA_GIT_WATCH_RESTART overrides the restart argv (JSON).
+    ...(process.env.MOA_GIT_WATCH === '1'
+      ? [{
+          name: 'moa-git-watch',
+          cwd: APP_ROOT,
+          script: path.join(APP_ROOT, 'node_modules/tsx/dist/cli.mjs'),
+          args: `scripts/git-watch.ts --root ${APP_ROOT}`,
+          interpreter: 'node',
+          exec_mode: 'fork',
+          instances: 1,
+          watch: false,
+          autorestart: true,
+          max_restarts: 20,
+          min_uptime: '20s',
+          restart_delay: 5000,
+          kill_timeout: 20000,
+          env: {
+            MOHO_ROOT: APP_ROOT,
+            ...(MOHO_DATA_DIR ? { MOHO_DATA_DIR } : {}),
+            ...(process.env.MOA_GIT_WATCH_APPLY ? { MOA_GIT_WATCH_APPLY: process.env.MOA_GIT_WATCH_APPLY } : {}),
+            MOA_GIT_WATCH_RESTART: process.env.MOA_GIT_WATCH_RESTART || '["pm2","restart","moa"]',
+            ...(process.env.MOA_GIT_WATCH_INTERVAL ? { MOA_GIT_WATCH_INTERVAL: process.env.MOA_GIT_WATCH_INTERVAL } : {}),
+            ...(process.env.MOA_GIT_WATCH_HEALTH_URL ? { MOA_GIT_WATCH_HEALTH_URL: process.env.MOA_GIT_WATCH_HEALTH_URL } : {}),
+          },
+          time: true,
+          merge_logs: true,
+          out_file: `${LOG_DIR}/git-watch-out.log`,
+          error_file: `${LOG_DIR}/git-watch-err.log`,
+        }]
+      : []),
   ],
 };

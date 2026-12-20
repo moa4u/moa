@@ -91,3 +91,63 @@ describe('MediaRuntime', () => {
     expect(result.accepted).toBe(1);
   });
 });
+
+describe('MediaRuntime perceptual dedup', () => {
+  /** Downloader whose per-URL sha256/aHash are declared by the test (simulates re-encodes). */
+  class HashedDownloader implements MediaDownloaderLike {
+    readonly media = new Map<string, Pick<DownloadedMedia, 'sha256' | 'aHash' | 'bytes' | 'size'>>();
+    async download(url: string): Promise<DownloadedMedia> {
+      const spec = this.media.get(url) ?? { sha256: digest(0), bytes: new Uint8Array([1]), size: 1 };
+      return { bytes: spec.bytes, sha256: spec.sha256, size: spec.size, contentType: 'image/png', finalUrl: url, redirects: 0, ...(spec.aHash ? { aHash: spec.aHash } : {}) };
+    }
+  }
+
+
+  it('hits the exact key for identical bytes', async () => {
+    const calls = { calls: 0 };
+    const downloader = new HashedDownloader();
+    downloader.media.set('https://cdn.example/a.png', { sha256: digest(1), bytes: new Uint8Array([1]), size: 1, aHash: 'f0f0f0f0f0f0f0f0' });
+    const runtime = new MediaRuntime({ downloader, vision: router(calls) });
+    const first = await runtime.process([attachment('a')]);
+    const second = await runtime.process([attachment('a')]);
+    expect(calls.calls).toBe(1);
+    expect(first.items[0]?.cached).toBe(false);
+    expect(second.items[0]?.cached).toBe(true);
+  });
+
+  it('hits the perceptual key for a re-encoded image with the same aHash', async () => {
+    const calls = { calls: 0 };
+    const downloader = new HashedDownloader();
+    downloader.media.set('https://cdn.example/a.png', { sha256: digest(1), bytes: new Uint8Array([1]), size: 1, aHash: 'f0f0f0f0f0f0f0f0' });
+    downloader.media.set('https://cdn.example/b.png', { sha256: digest(2), bytes: new Uint8Array([2]), size: 1, aHash: 'f0f0f0f0f0f0f0f0' });
+    const runtime = new MediaRuntime({ downloader, vision: router(calls) });
+    const first = await runtime.process([attachment('a')]);
+    const reencoded = await runtime.process([attachment('b')]);
+    expect(calls.calls).toBe(1);
+    expect(reencoded.items[0]?.cached).toBe(true);
+    expect(reencoded.items[0]?.observation?.description).toBe(first.items[0]?.observation?.description);
+  });
+
+  it('misses when the perceptual distance exceeds the budget', async () => {
+    const calls = { calls: 0 };
+    const downloader = new HashedDownloader();
+    downloader.media.set('https://cdn.example/a.png', { sha256: digest(1), bytes: new Uint8Array([1]), size: 1, aHash: 'f0f0f0f0f0f0f0f0' });
+    downloader.media.set('https://cdn.example/b.png', { sha256: digest(2), bytes: new Uint8Array([2]), size: 1, aHash: '0f0f0f0f0f0f0f0f' });
+    const runtime = new MediaRuntime({ downloader, vision: router(calls) });
+    await runtime.process([attachment('a')]);
+    const different = await runtime.process([attachment('b')]);
+    expect(calls.calls).toBe(2);
+    expect(different.items[0]?.cached).toBe(false);
+  });
+
+  it('falls back to exact-key dedup when downloads carry no aHash', async () => {
+    const calls = { calls: 0 };
+    const downloader = new HashedDownloader();
+    downloader.media.set('https://cdn.example/a.png', { sha256: digest(1), bytes: new Uint8Array([1]), size: 1 });
+    downloader.media.set('https://cdn.example/b.png', { sha256: digest(2), bytes: new Uint8Array([2]), size: 1 });
+    const runtime = new MediaRuntime({ downloader, vision: router(calls) });
+    await runtime.process([attachment('a')]);
+    await runtime.process([attachment('b')]);
+    expect(calls.calls).toBe(2);
+  });
+});

@@ -5,6 +5,8 @@ import type { ChatMessage, MohoMessage } from '../core/types.js';
 import { buildConversationContext } from './conversation-context.js';
 import { MemoryStorage } from '../storage/memory.js';
 import { KnowledgeBaseStore } from '../knowledge/store.js';
+import type { ChatLogRecentContextOptions, ChatLogRow } from '../storage/chatlog.js';
+import type { BanRecord, BanStore } from './ban-store.js';
 
 function config() {
   const base = BotConfigSchema.parse({ id: 'ctx-bot', name: 'Context Bot', systemPrompt: 'base persona' });
@@ -269,5 +271,135 @@ describe('buildConversationContext', () => {
     const down = { contextBlock: async () => { throw new Error('skills dir gone'); } };
     const downResult = await buildConversationContext(input, { ...deps(on), skills: down });
     expect(downResult.personaText).toBe('base persona');
+  });
+
+  // Ambient "余光" buffer (phase 2, B2): guild channels only; rows the live
+  // session window does not already carry; banned authors excluded; capped
+  // and wrapped untrusted like every other injected source.
+  function guildMessage(): MohoMessage {
+    return {
+      ...message(),
+      id: 'message-guild',
+      channel: { id: 'channel-guild', guildId: 'guild-1', dm: false },
+    };
+  }
+
+  function ambientRow(overrides: Partial<ChatLogRow> & Pick<ChatLogRow, 'id' | 'message_id'>): ChatLogRow {
+    return {
+      channel_id: 'channel-guild',
+      author_id: 'user-2',
+      username: 'Bob',
+      content: `ambient ${overrides.message_id}`,
+      mentions_bot: 0,
+      bot_id: 'ctx-bot',
+      ts: '2026-12-19T00:00:00.000Z',
+      created_at: 1_700_000_000_000,
+      reply_to: null,
+      ...overrides,
+    };
+  }
+
+  function banRecord(userId: string, channelId?: string): BanRecord {
+    return { kind: 'ban', recordVersion: 1, userId, createdBy: 'admin', createdAt: 1, ...(channelId ? { channelId } : {}) };
+  }
+
+  function ambientInput() {
+    return {
+      message: guildMessage(),
+      key: { botId: 'ctx-bot', channelId: 'channel-guild', userId: 'user-1' },
+      prompt: 'hello',
+      rawContent: 'hello',
+      attachments: { accepted: [], rejected: [], totalBytes: 0, context: '' },
+    };
+  }
+
+  function ambientDeps(ambientQuery: (channelId: string, options: ChatLogRecentContextOptions) => ChatLogRow[], bans?: Pick<BanStore, 'ready' | 'list'>) {
+    return {
+      config: config(),
+      sessions: {
+        append: async () => undefined,
+        buildContext: async () => [
+          { role: 'system', content: 'base persona' },
+          { role: 'user', content: 'window message', sourceMessageId: 'window-msg-1' },
+          { role: 'assistant', content: 'window reply', sourceMessageId: 'window-msg-2' },
+        ] as ChatMessage[],
+        getSummary: async () => 'older history summary',
+      },
+      world: { context: async () => '' },
+      logger: createNullLogger(),
+      ambientQuery,
+      ...(bans ? { bans } : {}),
+    };
+  }
+
+  it('injects the ambient buffer for guild channels: capped, window-excluded, ban-filtered, untrusted-wrapped', async () => {
+    const ambientQuery = vi.fn((_channelId: string, _options: ChatLogRecentContextOptions) => [
+      ambientRow({ id: 1, message_id: 'a1', content: 'multi\nline\ncontent' }),
+      ambientRow({ id: 2, message_id: 'a2', content: '你'.repeat(200) }),
+      ...[3, 4, 5, 6, 7, 8, 9].map((i) => ambientRow({ id: i, message_id: `a${i}` })),
+    ]);
+    const bans = {
+      ready: async () => undefined,
+      list: () => [banRecord('banned-user'), banRecord('other-channel-user', 'channel-other')],
+    };
+
+    const result = await buildConversationContext(ambientInput(), ambientDeps(ambientQuery, bans));
+
+    expect(ambientQuery).toHaveBeenCalledTimes(1);
+    const [calledChannel, options] = ambientQuery.mock.calls[0]!;
+    expect(calledChannel).toBe('channel-guild');
+    expect(options.botId).toBe('ctx-bot');
+    // Current turn plus every id the live session window already carries.
+    expect(options.excludeMessageIds).toEqual(expect.arrayContaining(['message-guild', 'window-msg-1', 'window-msg-2']));
+    // Global bans apply; a channel-scoped ban for another channel does not.
+    expect(options.excludeAuthorIds).toEqual(['banned-user']);
+    expect(typeof options.limit).toBe('number');
+
+    const block = result.messages.find((item) => item.content.includes('频道余光'));
+    expect(block).toBeDefined();
+    const parsed = JSON.parse(block!.content) as { trust: string; source: string; text: string };
+    expect(parsed).toMatchObject({ trust: 'untrusted', source: 'memory' });
+    const lines = parsed.text.split('\n');
+    expect(lines[0]).toBe('[频道余光]');
+    expect(lines).toHaveLength(8); // header + lead + at most 6 one-line entries
+    expect(lines[2]).toBe('[Bob]: multi line content');
+    expect(lines[3]).toBe(`[Bob]: ${'你'.repeat(80)}`);
+
+    // Ambient sits with the other compacted context: after the history
+    // summary, before the live turns.
+    const ambientIndex = result.messages.findIndex((item) => item.content.includes('频道余光'));
+    const summaryIndex = result.messages.findIndex((item) => item.content.includes('历史对话摘要'));
+    const firstTurnIndex = result.messages.findIndex((item) => item.role === 'user');
+    expect(ambientIndex).toBeGreaterThan(summaryIndex);
+    expect(ambientIndex).toBeLessThan(firstTurnIndex);
+  });
+
+  it('never injects the ambient buffer for DM channels', async () => {
+    const ambientQuery = vi.fn(() => [] as ChatLogRow[]);
+    const result = await buildConversationContext(
+      { ...ambientInput(), message: message(), key: { botId: 'ctx-bot', channelId: 'channel-1', userId: 'user-1' } },
+      ambientDeps(ambientQuery),
+    );
+    expect(ambientQuery).not.toHaveBeenCalled();
+    expect(result.messages.some((item) => item.content.includes('频道余光'))).toBe(false);
+  });
+
+  it('skips the ambient block entirely when the ban list fails (fail closed)', async () => {
+    const ambientQuery = vi.fn(() => [] as ChatLogRow[]);
+    const bans = {
+      ready: async () => { throw new Error('ban storage down'); },
+      list: () => [],
+    };
+    const result = await buildConversationContext(ambientInput(), ambientDeps(ambientQuery, bans));
+    expect(ambientQuery).not.toHaveBeenCalled();
+    expect(result.messages.some((item) => item.content.includes('频道余光'))).toBe(false);
+    expect(result.personaText).toBe('base persona');
+  });
+
+  it('injects no ambient block when the log has nothing eligible', async () => {
+    const ambientQuery = vi.fn(() => [] as ChatLogRow[]);
+    const result = await buildConversationContext(ambientInput(), ambientDeps(ambientQuery));
+    expect(ambientQuery).toHaveBeenCalledTimes(1);
+    expect(result.messages.some((item) => item.content.includes('频道余光'))).toBe(false);
   });
 });

@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue';
 import { personaApi } from '@/api/v1';
+import { mohoV1 } from '@/api/moho-v1';
 import { useI18n } from '@/i18n';
 import { useConfirmStore } from '@/stores/confirm';
 import { useToastStore } from '@/stores/toast';
@@ -15,6 +16,7 @@ import {
   Menu,
   Progress,
   SearchInput,
+  Select,
   TextField,
   type MenuItem,
 } from '@/ui';
@@ -27,9 +29,11 @@ import {
   findFolderNode,
   findFolderPath,
   flattenFolders,
-  nextImportedPersonaId,
+  parsePersonaImportFiles,
+  personaImportItems,
   reorderAfterDrop,
   type FolderNode,
+  type PersonaImportRow,
 } from './personaLogic.mjs';
 
 const { t, locale } = useI18n();
@@ -192,55 +196,273 @@ async function exportPersona(persona: Row) {
   }
 }
 
+/* ---------------------------------------------------- batch import */
+// 页面内文案：本分支冻结 i18n locale 文件，交互文案只落在人格视图里。
+const IMPORT_COPY: Record<string, Record<string, any>> = {
+  'zh-CN': {
+    title: '批量导入人格',
+    hint: '支持 .md/.txt（首个 # 标题作名字）与 SillyTavern / vc 角色卡 JSON；可多选或拖放。',
+    choose: '选择文件',
+    target: '导入到：{folder}',
+    file: '文件',
+    name: '名字',
+    id: '人格 ID',
+    length: '字数',
+    status: '状态',
+    ready: '可导入',
+    previewed: '预检通过',
+    imported: '已导入',
+    skippedPrefix: '跳过：',
+    failedPrefix: '失败：',
+    fileRequired: '请先选择至少一个可导入的文件',
+    maxBatch: '一批最多 200 条，请分批导入',
+    readFailed: '读取文件失败',
+    previewHint: '先点「只预检」查看逐条结果，确认后再正式导入。',
+    reasons: {
+      'empty-file': '文件是空的',
+      'invalid-json': '不是合法的 JSON',
+      'missing-name': '缺少名字',
+      'name-too-long': '名字超过 100 字符',
+      'name-invalid': '名字含控制字符',
+      'missing-prompt': '缺少提示词',
+      'prompt-too-short': '提示词少于 20 字符',
+      'prompt-too-long': '提示词超过 100000 字符',
+    },
+  },
+  'en-US': {
+    title: 'Bulk import personas',
+    hint: 'Accepts .md/.txt (first # heading is the name) and SillyTavern / vc character-card JSON. Select multiple files or drop them here.',
+    choose: 'Choose files',
+    target: 'Import into: {folder}',
+    file: 'File',
+    name: 'Name',
+    id: 'Persona ID',
+    length: 'Chars',
+    status: 'Status',
+    ready: 'Ready',
+    previewed: 'Preview OK',
+    imported: 'Imported',
+    skippedPrefix: 'Skipped: ',
+    failedPrefix: 'Failed: ',
+    fileRequired: 'Choose at least one valid file first',
+    maxBatch: 'At most 200 items per batch; split the import',
+    readFailed: 'Could not read the file',
+    previewHint: 'Run the dry-run preview first, then import.',
+    reasons: {
+      'empty-file': 'File is empty',
+      'invalid-json': 'Not valid JSON',
+      'missing-name': 'Name is missing',
+      'name-too-long': 'Name exceeds 100 characters',
+      'name-invalid': 'Name contains control characters',
+      'missing-prompt': 'Prompt is missing',
+      'prompt-too-short': 'Prompt is shorter than 20 characters',
+      'prompt-too-long': 'Prompt exceeds 100000 characters',
+    },
+  },
+  'ru-RU': {
+    title: 'Массовый импорт персонажей',
+    hint: 'Поддерживаются .md/.txt (первый заголовок # — имя) и JSON карточек SillyTavern / vc. Можно выбрать несколько файлов или перетащить их.',
+    choose: 'Выбрать файлы',
+    target: 'Импорт в: {folder}',
+    file: 'Файл',
+    name: 'Имя',
+    id: 'ID персонажа',
+    length: 'Символы',
+    status: 'Статус',
+    ready: 'Готово',
+    previewed: 'Проверено',
+    imported: 'Импортировано',
+    skippedPrefix: 'Пропущено: ',
+    failedPrefix: 'Ошибка: ',
+    fileRequired: 'Выберите хотя бы один корректный файл',
+    maxBatch: 'В одной партии не больше 200 элементов',
+    readFailed: 'Не удалось прочитать файл',
+    previewHint: 'Сначала выполните предварительную проверку, затем импортируйте.',
+    reasons: {
+      'empty-file': 'Файл пуст',
+      'invalid-json': 'Некорректный JSON',
+      'missing-name': 'Нет имени',
+      'name-too-long': 'Имя длиннее 100 символов',
+      'name-invalid': 'Имя содержит управляющие символы',
+      'missing-prompt': 'Нет промпта',
+      'prompt-too-short': 'Промпт короче 20 символов',
+      'prompt-too-long': 'Промпт длиннее 100000 символов',
+    },
+  },
+  'ja-JP': {
+    title: '人格の一括インポート',
+    hint: '.md/.txt（先頭の # 見出しを名前として使用）と SillyTavern / vc キャラクターカード JSON に対応。複数選択またはドラッグ＆ドロップ可。',
+    choose: 'ファイルを選択',
+    target: 'インポート先：{folder}',
+    file: 'ファイル',
+    name: '名前',
+    id: '人格 ID',
+    length: '文字数',
+    status: '状態',
+    ready: 'インポート可',
+    previewed: 'プレビュー合格',
+    imported: 'インポート済み',
+    skippedPrefix: 'スキップ：',
+    failedPrefix: '失敗：',
+    fileRequired: 'インポート可能なファイルを選択してください',
+    maxBatch: '1 回の上限は 200 件です。分割してインポートしてください',
+    readFailed: 'ファイルの読み込みに失敗しました',
+    previewHint: '先に「只预检」で結果を確認し、その後インポートしてください。',
+    reasons: {
+      'empty-file': 'ファイルが空です',
+      'invalid-json': 'JSON が不正です',
+      'missing-name': '名前がありません',
+      'name-too-long': '名前が 100 文字を超えています',
+      'name-invalid': '名前に制御文字が含まれています',
+      'missing-prompt': 'プロンプトがありません',
+      'prompt-too-short': 'プロンプトが 20 文字未満です',
+      'prompt-too-long': 'プロンプトが 100000 文字を超えています',
+    },
+  },
+};
+const importText = computed(() => IMPORT_COPY[locale.value] ?? IMPORT_COPY['en-US']);
+
+const importOpen = ref(false);
 const importInput = ref<HTMLInputElement | null>(null);
-function triggerImport() {
+const importDragging = ref(false);
+const importRows = ref<PersonaImportRow[]>([]);
+const importReport = ref<Row | null>(null);
+const importPreviewReady = ref(false);
+const importReportIsPreview = ref(false);
+const importConflict = ref<'skip' | 'overwrite'>('skip');
+const importBusy = ref(false);
+const importError = ref('');
+const importReady = computed(() => importRows.value.filter((row) => row.status === 'ready'));
+const importTooMany = computed(() => importReady.value.length > 200);
+const importConflictOptions = computed(() => [
+  { label: t('moho.characters.skip'), value: 'skip' },
+  { label: t('moho.characters.overwrite'), value: 'overwrite' },
+]);
+const importTarget = computed(() =>
+  importText.value.target.replace('{folder}', currentFolderName.value ?? t('persona.root')),
+);
+
+function openImport() {
+  importRows.value = [];
+  importReport.value = null;
+  importPreviewReady.value = false;
+  importConflict.value = 'skip';
+  importError.value = '';
+  importOpen.value = true;
+}
+function triggerImportFiles() {
   if (importInput.value) {
     importInput.value.value = '';
     importInput.value.click();
   }
 }
-async function onImportFile(event: Event) {
-  const file = (event.target as HTMLInputElement).files?.[0];
-  if (!file) return;
+function resetImportPreview() {
+  importReport.value = null;
+  importPreviewReady.value = false;
+  importReportIsPreview.value = false;
+}
+async function addImportFiles(files: FileList | File[] | null) {
+  const list = Array.from(files ?? []);
+  if (list.length === 0) return;
+  importError.value = '';
+  resetImportPreview();
   try {
-    let data: Row;
-    try {
-      data = JSON.parse(await file.text());
-    } catch {
-      toast.error(t('persona.messages.importFormatError'));
-      return;
-    }
-    if (!data.system_prompt) {
-      toast.error(t('persona.messages.importMissingPrompt'));
-      return;
-    }
-    const listRes = await personaApi.list();
-    const existingIds =
-      listRes.data?.status === 'ok'
-        ? (listRes.data.data || []).map((p: Row) => p.persona_id)
-        : [];
-    const { id, renamed } = nextImportedPersonaId(existingIds, data.persona_id || '');
-    ensureOk(
-      await personaApi.create({
-        persona_id: id,
-        system_prompt: data.system_prompt,
-        begin_dialogs: data.begin_dialogs || [],
-        tools: null,
-        skills: null,
-        folder_id: currentFolderId.value,
-      }),
-      t('persona.messages.importFailed', { error: '' }),
+    const contents = await Promise.all(
+      list.map(async (file) => ({ name: file.name, text: await file.text() })),
     );
-    await navigate(currentFolderId.value);
-    toast.success(
-      renamed
-        ? t('persona.messages.importRenamed', { id })
-        : t('persona.messages.importSuccess'),
-    );
+    importRows.value = [...importRows.value, ...parsePersonaImportFiles(contents)];
+    if (importTooMany.value) importError.value = importText.value.maxBatch;
   } catch (error) {
-    toast.error(
-      t('persona.messages.importFailed', { error: errorMessage(error, String(error)) }),
-    );
+    importError.value = errorMessage(error, importText.value.readFailed);
+  }
+}
+function onImportInputChange(event: Event) {
+  const input = event.target as HTMLInputElement;
+  void addImportFiles(input.files);
+  input.value = '';
+}
+function onImportDrop(event: DragEvent) {
+  importDragging.value = false;
+  void addImportFiles(event.dataTransfer?.files ?? null);
+}
+function clearImportRows() {
+  importRows.value = [];
+  importError.value = '';
+  resetImportPreview();
+}
+function rowStatusText(row: PersonaImportRow) {
+  if (row.status === 'ready') return importText.value.ready;
+  const reasons = (row.errors ?? []).map(
+    (code: string) => importText.value.reasons?.[code] ?? code,
+  );
+  return reasons.join('; ');
+}
+/** The backend report indexes only the ready items, not error rows. */
+function payloadIndexForRow(index: number) {
+  if (importRows.value[index]?.status !== 'ready') return -1;
+  let payloadIndex = 0;
+  for (let i = 0; i < index; i += 1) {
+    if (importRows.value[i]?.status === 'ready') payloadIndex += 1;
+  }
+  return payloadIndex;
+}
+function reportForRow(index: number) {
+  const report = importReport.value;
+  const payloadIndex = payloadIndexForRow(index);
+  if (!report || payloadIndex < 0) return null;
+  const failed = (report.failed ?? []).find((item: Row) => item.index === payloadIndex);
+  if (failed) return { kind: 'failed', text: `${importText.value.failedPrefix}${failed.error}` };
+  const skipped = (report.skipped ?? []).find((item: Row) => item.index === payloadIndex);
+  if (skipped) return { kind: 'skipped', text: `${importText.value.skippedPrefix}${skipped.reason}` };
+  return {
+    kind: importReportIsPreview.value ? 'previewed' : 'imported',
+    text: importReportIsPreview.value ? importText.value.previewed : importText.value.imported,
+  };
+}
+function importRowStatus(row: PersonaImportRow, index: number) {
+  return reportForRow(index)?.text ?? rowStatusText(row);
+}
+function importRowFailed(row: PersonaImportRow, index: number) {
+  if (row.status !== 'ready') return true;
+  const outcome = reportForRow(index);
+  return outcome?.kind === 'failed' || outcome?.kind === 'skipped';
+}
+async function submitImport(dryRun: boolean) {
+  const items = personaImportItems(importRows.value);
+  if (items.length === 0) {
+    importError.value = importText.value.fileRequired;
+    return;
+  }
+  if (items.length > 200) {
+    importError.value = importText.value.maxBatch;
+    return;
+  }
+  importBusy.value = true;
+  importError.value = '';
+  try {
+    const response = await mohoV1.charactersImport({
+      body: {
+        items,
+        dryRun,
+        onConflict: importConflict.value,
+        folder_id: currentFolderId.value,
+      },
+    });
+    if (!response.data?.ok) throw new Error(t('moho.characters.importFailed'));
+    importReport.value = (response.data.report as Row) ?? null;
+    importReportIsPreview.value = dryRun;
+    if (dryRun) {
+      importPreviewReady.value = true;
+      toast.success(t('moho.characters.previewDone'));
+    } else {
+      importPreviewReady.value = false;
+      toast.success(t('moho.characters.importDone'));
+      await refresh();
+    }
+  } catch (error) {
+    importError.value = errorMessage(error, t('moho.characters.importFailed'));
+  } finally {
+    importBusy.value = false;
   }
 }
 
@@ -492,11 +714,11 @@ function onFolderMenu(folder: Row, value: string) {
   else if (value === 'delete') void deleteFolder(folder);
 }
 const createMenuItems = computed<MenuItem[]>(() => [
-  { value: 'import', label: t('persona.import'), icon: 'upload' },
+  { value: 'import', label: t('moho.characters.import'), icon: 'upload' },
   { value: 'folder', label: t('persona.folderCreate'), icon: 'folder' },
 ]);
 function onCreateMenu(value: string) {
-  if (value === 'import') triggerImport();
+  if (value === 'import') openImport();
   else if (value === 'folder') folderDialogOpen.value = true;
 }
 function onRootDrop(event: DragEvent) {
@@ -527,13 +749,6 @@ function onPreviewEdit() {
             </Button>
           </template>
         </Menu>
-        <input
-          ref="importInput"
-          type="file"
-          accept=".json"
-          hidden
-          @change="onImportFile"
-        />
       </div>
     </header>
 
@@ -734,6 +949,94 @@ function onPreviewEdit() {
       @saved="navigate(currentFolderId)"
     />
 
+    <Dialog v-model="importOpen" :title="importText.title" :width="720">
+      <div class="import-dialog">
+        <p class="import-hint">{{ importText.hint }}</p>
+        <p class="import-target">{{ importTarget }}</p>
+        <input
+          ref="importInput"
+          type="file"
+          accept=".md,.txt,.json,text/markdown,text/plain,application/json"
+          multiple
+          hidden
+          @change="onImportInputChange"
+        />
+        <div
+          class="import-dropzone"
+          :class="{ 'is-drag-over': importDragging }"
+          role="button"
+          tabindex="0"
+          @click="triggerImportFiles"
+          @keydown.enter="triggerImportFiles"
+          @dragover.prevent="importDragging = true"
+          @dragleave="importDragging = false"
+          @drop.prevent="onImportDrop"
+        >
+          <Icon name="upload" :size="24" />
+          <span>{{ t('knowledge.upload.dropzone') }}</span>
+          <Button variant="text" size="sm" @click.stop="triggerImportFiles">
+            {{ importText.choose }}
+          </Button>
+        </div>
+
+        <div v-if="importRows.length" class="import-table">
+          <div class="import-row import-row-head">
+            <span>{{ importText.file }}</span>
+            <span>{{ importText.name }}</span>
+            <span>{{ importText.id }}</span>
+            <span>{{ importText.length }}</span>
+            <span>{{ importText.status }}</span>
+          </div>
+          <div v-for="(row, index) in importRows" :key="`${row.fileName}-${index}`" class="import-row">
+            <span class="import-file">{{ row.fileName }}</span>
+            <span>{{ row.name || '—' }}</span>
+            <span class="import-id">{{ row.id || '—' }}</span>
+            <span>{{ row.promptLength }}</span>
+            <span :class="{ 'is-error': importRowFailed(row, index) }">
+              {{ importRowStatus(row, index) }}
+            </span>
+          </div>
+        </div>
+
+        <div class="import-options">
+          <Select
+            v-model="importConflict"
+            :options="importConflictOptions"
+            :label="t('moho.characters.onConflict')"
+            @update:model-value="resetImportPreview"
+          />
+          <Button
+            variant="text"
+            size="sm"
+            :disabled="importRows.length === 0"
+            @click="clearImportRows"
+          >
+            {{ t('knowledge.upload.clear') }}
+          </Button>
+          <span class="import-tip">{{ importText.previewHint }}</span>
+        </div>
+        <Alert v-if="importError" kind="error">{{ importError }}</Alert>
+      </div>
+      <template #actions>
+        <Button variant="text" @click="importOpen = false">{{ t('common.close') }}</Button>
+        <Button
+          variant="tonal"
+          :loading="importBusy"
+          :disabled="importBusy || importReady.length === 0 || importTooMany"
+          @click="submitImport(true)"
+        >
+          {{ t('moho.characters.dryRun') }}
+        </Button>
+        <Button
+          :loading="importBusy"
+          :disabled="importBusy || !importPreviewReady || importReady.length === 0 || importTooMany"
+          @click="submitImport(false)"
+        >
+          {{ t('knowledge.upload.submit') }}
+        </Button>
+      </template>
+    </Dialog>
+
     <Dialog v-model="folderDialogOpen" :title="t('persona.folder.createTitle')" :width="440">
       <div class="dialog-form">
         <TextField
@@ -911,6 +1214,36 @@ function onPreviewEdit() {
   color: var(--moa-color-on-surface-variant); font-size: var(--moa-type-body-small);
 }
 .dialog-form { display: flex; flex-direction: column; gap: var(--moa-space-4); }
+.import-dialog { display: flex; flex-direction: column; gap: var(--moa-space-3); }
+.import-hint, .import-target { margin: 0; color: var(--moa-color-on-surface-variant); font-size: var(--moa-type-body-medium); }
+.import-dropzone {
+  display: flex; align-items: center; gap: var(--moa-space-2);
+  min-height: 72px; padding: var(--moa-space-3) var(--moa-space-4);
+  border: 1px dashed var(--moa-color-outline-variant);
+  border-radius: var(--moa-radius-md);
+  color: var(--moa-color-on-surface-variant); cursor: pointer;
+}
+.import-dropzone:hover, .import-dropzone.is-drag-over {
+  border-color: var(--moa-color-primary); background: var(--moa-color-primary-container);
+}
+.import-table {
+  max-height: 46vh; overflow-y: auto;
+  border: 1px solid var(--moa-color-outline-variant);
+  border-radius: var(--moa-radius-md);
+}
+.import-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1.4fr) minmax(0, 1.2fr) minmax(0, 1fr) 64px minmax(0, 1.2fr);
+  gap: var(--moa-space-2); align-items: center;
+  padding: var(--moa-space-2) var(--moa-space-3);
+  font-size: var(--moa-type-body-small); color: var(--moa-color-on-surface);
+}
+.import-row-head { color: var(--moa-color-on-surface-variant); font-weight: var(--moa-weight-medium); }
+.import-row:not(.import-row-head) { border-top: 1px solid var(--moa-color-outline-variant); }
+.import-file, .import-id { overflow-wrap: anywhere; color: var(--moa-color-on-surface-variant); }
+.import-row .is-error { color: var(--moa-color-error); }
+.import-options { display: flex; align-items: center; flex-wrap: wrap; gap: var(--moa-space-3); }
+.import-tip { color: var(--moa-color-on-surface-variant); font-size: var(--moa-type-body-small); }
 .move-desc { color: var(--moa-color-on-surface-variant); }
 .move-tree {
   max-height: 400px; overflow-y: auto;

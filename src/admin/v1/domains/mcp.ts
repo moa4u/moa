@@ -57,9 +57,13 @@
  *   honoured for the probe only; the boot manager uses its own default and
  *   the strict config schema has no timeout field, so it is not persisted.
  * - Unknown AstrBot fields are dropped on save (strict schema); `env`,
- *   `cwd`, `args`, `headers`, `policy` round-trip. Header/env values are
+ *   `cwd`, `args`, `headers` round-trip. Header/env values are
  *   returned to `mcp.read` admins verbatim (AstrBot behaviour; the edit
  *   dialog round-trips them) and are never logged here.
+ * - `policy` round-trips at the view top level so a dashboard save can never
+ *   widen it: rules array as-is, `[]` = fail-closed deny-all, `null` = no
+ *   explicit policy (the runtime defaultPolicy applies). It is never hidden
+ *   inside `mohobot` — the edit dialog only knows top-level fields.
  *
  * Handler contract (frozen): return `{ status, body }`, body already
  * carries the AstrBot envelope. List data is a bare array (the dashboard
@@ -208,13 +212,15 @@ function serverView(
     ...(config.cwd ? { cwd: config.cwd } : {}),
     ...(config.url ? { url: config.url } : {}),
     ...(config.headers && Object.keys(config.headers).length > 0 ? { headers: { ...config.headers } } : {}),
+    // Top level, and always present: [] (deny-all) must stay distinguishable
+    // from null (no explicit policy) or a save would silently widen it.
+    policy: config.policy ?? null,
     connected: live?.connected ?? false,
     tools: live?.tools ?? [],
     errlogs: live?.error ? [live.error] : [],
     mohobot: {
       transport: config.transport,
       live_only: live?.liveOnly ?? false,
-      ...(config.policy && config.policy.length > 0 ? { policy: config.policy } : {}),
     },
   };
 }
@@ -334,7 +340,9 @@ function parseServerConfig(input: Rec, nameOverride?: string): McpServerConfig |
     if (Object.keys(headers).length > 0) config.headers = headers;
   }
   const policy = input['policy'];
-  if (policy !== undefined) {
+  // null is the view's "no explicit policy" (serverView emits it for servers
+  // without one) and means exactly what absence means: defaultPolicy.
+  if (policy !== undefined && policy !== null) {
     if (!Array.isArray(policy)) return err(400, 'policy must be an array');
     const rules: NonNullable<McpServerConfig['policy']> = [];
     for (const rule of policy) {
@@ -347,6 +355,10 @@ function parseServerConfig(input: Rec, nameOverride?: string): McpServerConfig |
       rules.push({ pattern, minRole: minRole as NonNullable<McpServerConfig['policy']>[number]['minRole'] });
     }
     if (rules.length > 0) config.policy = rules;
+    // An explicitly empty policy is fail-closed "allow no tools" (the user
+    // said so); omitting the key entirely applies defaultPolicy. Never
+    // silently keep a stale policy when the dashboard clears the rules.
+    else if (policy !== undefined) config.policy = [];
   }
   return config;
 }

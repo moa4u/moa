@@ -62,7 +62,8 @@ import type { ExpressionStatus } from '../../../memory/expression-memory.js';
 import { SemanticMemoryGovernance } from '../../../memory/semantic-memory-governance.js';
 import { behaviorDryRun, parseBehaviorDryRun } from '../../behavior-dry-run.js';
 import { CharacterCatalog } from '../../../characters/catalog.js';
-import { importCharacters, type CharacterImportItem } from '../../../characters/import.js';
+import { importCharacters, safeCharacterId, type CharacterImportItem } from '../../../characters/import.js';
+import { attachImportedPersonaMeta, personaFolderIdInput, requirePersonaFolders } from './personas.js';
 import type { CrossChatInput, CrossChatResult } from '../../../characters/cross-chat.js';
 import { defaultPolicy as mcpDefaultPolicy } from '../../../mcp/permissions.js';
 import type { McpManager } from '../../../mcp/manager.js';
@@ -1317,21 +1318,50 @@ export const routes: V1Route[] = [
     handler: async (ctx) => {
       const input = bodyOf(ctx);
       if (!Array.isArray(input.items)) throw new HttpError(400, 'items must be an array');
+      // 可选的 persona meta 归属：显式传 folder_id / folderId（null 即根目录）。
+      // 不传时保持旧契约：只写 characters/*.md，不动 persona meta。
+      const metaKey = ['folder_id', 'folderId'].find(
+        (key) => Object.prototype.hasOwnProperty.call(input, key) && input[key] !== undefined,
+      );
+      let folderId: string | null = null;
+      let storage: Storage | undefined;
+      if (metaKey) {
+        folderId = personaFolderIdInput(input[metaKey]);
+        storage = storageOf(ctx);
+        await requirePersonaFolders(storage, [folderId]);
+      }
+      const beginDialogs = new Map<string, string[]>();
       const items: CharacterImportItem[] = input.items.map((it: unknown) => {
         const o = rec(it);
-        return {
+        const item: CharacterImportItem = {
           id: typeof o.id === 'string' ? o.id : undefined,
           name: String(o.name ?? '').trim(),
           prompt: String(o.prompt ?? ''),
           source: typeof o.source === 'string' ? o.source : undefined,
           expectedRevision: typeof o.expectedRevision === 'string' ? o.expectedRevision : undefined,
         };
+        if (Array.isArray(o.begin_dialogs)) {
+          const dialogs = o.begin_dialogs.filter((line: unknown) => typeof line === 'string');
+          if (dialogs.length > 0) beginDialogs.set(safeCharacterId(item), dialogs);
+        }
+        return item;
       });
+      const dryRun = input.dryRun === true;
       const report = await importCharacters(charactersOf(ctx), items, {
-        dryRun: input.dryRun === true,
+        dryRun,
         onConflict: input.onConflict === 'overwrite' ? 'overwrite' : 'skip',
       });
-      return ok({ report });
+      if (storage && !dryRun && report.imported.length > 0) {
+        await attachImportedPersonaMeta(
+          storage,
+          report.imported.map((record) => ({
+            personaId: record.id,
+            folderId,
+            ...(beginDialogs.has(record.id) ? { beginDialogs: beginDialogs.get(record.id) } : {}),
+          })),
+        );
+      }
+      return ok({ report, ...(metaKey ? { folder_id: folderId } : {}) });
     },
   }),
   // 旧 POST /api/characters/cross-chat（characters.crosschat / reversible / 无 confirmation）

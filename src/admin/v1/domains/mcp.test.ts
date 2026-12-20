@@ -182,6 +182,54 @@ describe('v1 mcp domain', () => {
     await manager.stop();
   });
 
+  it('policy survives a dashboard edit round-trip (rules, deny-all, default)', async () => {
+    await seedGlobalConfig([
+      'mcp:',
+      '  enabled: true',
+      '  servers:',
+      '    - id: rules',
+      '      transport: stdio',
+      '      command: node',
+      '      policy:',
+      '        - pattern: search.*',
+      '          minRole: viewer',
+      '    - id: deny-all',
+      '      transport: stdio',
+      '      command: node',
+      '      policy: []',
+      '    - id: plain',
+      '      transport: stdio',
+      '      command: node',
+      '',
+    ].join('\n'));
+    const { deps } = fixture();
+    const views = (await call('GET', '/api/v1/mcp/servers', { deps })).body.data as Rec[];
+    // The view keeps all three states distinguishable at the top level.
+    expect(views.find((s) => s.name === 'rules')!.policy).toEqual([{ pattern: 'search.*', minRole: 'viewer' }]);
+    expect(views.find((s) => s.name === 'deny-all')!.policy).toEqual([]);
+    expect(views.find((s) => s.name === 'plain')!.policy).toBeNull();
+
+    // Exactly what the dashboard does: openEdit strips view-only keys, save
+    // PUTs the remaining JSON as-is. policy must ride along and land intact.
+    for (const view of views) {
+      const { name, active, connected, tools, errlogs, ...config } = view;
+      void name;
+      void active;
+      void connected;
+      void tools;
+      void errlogs;
+      const res = await call('PUT', '/api/v1/mcp/servers/by-name', {
+        deps,
+        body: { server_name: name, active: active ?? true, ...config },
+      });
+      expect(res.status).toBe(200);
+    }
+    const after = (await call('GET', '/api/v1/mcp/servers', { deps })).body.data as Rec[];
+    expect(after.find((s) => s.name === 'rules')!.policy).toEqual([{ pattern: 'search.*', minRole: 'viewer' }]);
+    expect(after.find((s) => s.name === 'deny-all')!.policy).toEqual([]);
+    expect(after.find((s) => s.name === 'plain')!.policy).toBeNull();
+  });
+
   it('create persists through config domain (yaml write-back) and requires restart', async () => {
     const { deps } = fixture();
     const res = await call('POST', '/api/v1/mcp/servers', {

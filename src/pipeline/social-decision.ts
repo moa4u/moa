@@ -1,8 +1,19 @@
 import type { MohoMessage } from '../core/types.js';
+import type { Logger } from '../core/logger.js';
 
 export type SocialAction = 'ignore' | 'reply';
 export type SocialUrgency = 'low' | 'normal' | 'high';
 export interface SocialDecision { action: SocialAction; urgency: SocialUrgency; reason: string; }
+
+/** Coarse reason bucket kept stable across reason-string wording changes. */
+export type SocialReasonBucket = 'directSummon' | 'roomQuestion' | 'proactive' | 'filter';
+
+export function socialReasonBucket(reason: string): SocialReasonBucket {
+  if (reason === 'direct') return 'directSummon';
+  if (reason === 'group question') return 'roomQuestion';
+  if (reason === 'natural group participation' || reason === 'peer rp character interjected') return 'proactive';
+  return 'filter';
+}
 
 export interface SocialInput {
   recentReplies: number;
@@ -37,7 +48,24 @@ const RECENTLY_SPOKE = 3;
 const QUESTION_COOLDOWN = 6;
 
 /** Cheap deterministic gate. It runs before sessions/AI and costs zero RPM. */
-export function decideSocially(message: MohoMessage, input: SocialInput = { recentReplies: 0, energy: .65, stress: .2 }): SocialDecision {
+export function decideSocially(
+  message: MohoMessage,
+  input: SocialInput = { recentReplies: 0, energy: .65, stress: .2 },
+  logger?: Pick<Logger, 'debug'>,
+): SocialDecision {
+  const decision = decideSocial(message, input);
+  // Passive timing-baseline observation: structured fields only, no message
+  // content, no persistence. A future timing-stack rework reads these logs.
+  logger?.debug({
+    channel: message.channel.id,
+    decision: decision.action,
+    reasonBucket: socialReasonBucket(decision.reason),
+    reason: decision.reason,
+  }, 'social decision observed');
+  return decision;
+}
+
+function decideSocial(message: MohoMessage, input: SocialInput): SocialDecision {
   const text = message.content.trim();
   const urgent = /[?？]|救命|救|急/.test(text);
   // A peer-listed bot that @s, replies-to, or DMs the bot is an explicit

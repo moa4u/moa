@@ -7,7 +7,8 @@ moa 本质是一个 Node.js 应用。**主部署形态是本地常驻机器**（
 两条路径共用同一套状态布局：一切可变状态（config、characters、SQLite、运行时
 状态、logs、`.secrets`）都经 `resolveDataDir` 落在 `MOHO_DATA_DIR` 之下
 （`src/core/data-dir.ts`，盘点与迁移细节见 `docs/DATA_DIR.md`）。未设
-`MOHO_DATA_DIR` 时默认 `<APP_ROOT>/data`，即历史布局；容器镜像预设
+`MOHO_DATA_DIR` 时默认 `<APP_ROOT>/data`，即历史布局（`logs/`、`.secrets/`
+仍在 `<APP_ROOT>` 下、不在 `data/` 内）；容器镜像预设
 `MOHO_DATA_DIR=/data/mohobot-data`，状态原生落在 `/data` 卷上，不再靠
 `/app/data` 软链。
 
@@ -29,11 +30,13 @@ npm start            # node app.js，加载 dist/
   环境 `MOHO_ROOT`，状态拆到树外设 `MOHO_DATA_DIR`，pm2 日志随之落
   `<DATA_DIR>/logs/`）或 systemd；进程内已有 Supervisor 与热重载，守护工具
   只做进程级拉起，不要开 watch。
-- 默认布局所有可变状态都在 `data/`，备份/迁移就是备份整个 `data/`。也可以把
-  状态拆到代码树外：进程环境设 `MOHO_DATA_DIR=/srv/moa-data`（必须是进程
+- 默认布局可变状态在 `data/`，但 `logs/` 与 `.secrets/` 仍在 `<APP_ROOT>` 下
+  （历史布局），备份/迁移要连它们一起带。也可以把状态拆到代码树外：进程环境设
+  `MOHO_DATA_DIR=/srv/moa-data`（必须是进程
   环境变量，写进 `.env.local` 不生效，因为解析发生在读 `.env*` 之前），首次
   启动会 seed 模板（fill-missing，永不覆盖已有文件）；已有部署迁移需手动把旧
-  `data/` 内容拷过去，seed 只补模板、不搬用户文件。备份对象随之变成该目录。
+  `data/`（连同 `logs/`、`.secrets/`）内容拷过去，seed 只补模板、不搬用户文件。
+  备份对象随之变成该目录。
 - 密钥只走环境变量（`data/.env`、`data/.env.local` 或进程环境），不进 YAML。
 
 ### 自更新与重启（受控，默认关）
@@ -63,18 +66,71 @@ exit 0）；Docker 需 `--restart always/unless-stopped`
 Maritime 上进程退出把生命周期交给平台，拉起时机是平台语义，
 优先用平台重启/重新部署，不要依赖该端点。
 
+### GitHub 自动更新 watcher（可选，`npm run git-watch`）
+
+`npm run update` 是手动流程。要让远端一有提交就自动同步、验证不过就拒绝，跑常驻
+watcher（逻辑在 `src/git-watch.ts`，CLI 在 `scripts/git-watch.ts`）：
+
+```bash
+npm run git-watch -- --once --dry-run          # 只比对远端一次，不 fetch、不动任何东西
+npm run git-watch -- --once                    # 验证一次：临时 worktree 里跑验证链，不合并
+npm run git-watch -- --apply \
+  --restart-command='["pm2","restart","moa"]'  # 验证通过才 ff-merge + 重启 + 健康检查
+```
+
+行为：
+
+- 每 60 秒 `git ls-remote` 目标分支（默认当前分支 / `origin`）。本地领先或与远端
+  分叉直接拒；tracked 工作树有改动直接拒；只允许 fast-forward。
+- 新提交先 `git fetch`，再在 `$TMPDIR/moa-stage-<sha 前 12 位>` 的临时
+  worktree 里跑 `npm ci` → `npm run build` → `npm run typecheck` →
+  `npx vitest run`。任何一步失败：删掉临时树，把失败步骤和日志写进
+  `<DATA_DIR>/git-watch/logs/`，**正在跑的进程一点没动**——这就是「拒绝应用」。
+- 全过且带 `--apply` 才 `git merge --ff-only`；`package-lock.json` 变了先 `npm ci`，
+  再把验证过的 `dist/` + `webui/` 同步进主树，然后执行重启命令并轮询
+  `--health-url`（默认 `http://127.0.0.1:3210/health`）。
+- 重启后健康检查不过：`git reset --hard <上一个提交>`、恢复备份的 `dist/`/`webui/`、
+  再重启一次。只回滚一次，不循环重试。
+- 状态写在 `<DATA_DIR>/git-watch/state.json`（`lastGoodSha` + 最近 20 次尝试；
+  `DATA_DIR` 默认取 `MOHO_DATA_DIR`、否则 `<root>/data`，`--data-dir` 可覆盖），
+  与 `npm run update` 共用 `.mohobot-update.lock`，两边不会同时改树。
+- 临时树默认在系统临时目录（`--stage-dir` 可改），跑完即删。**如果那里是 tmpfs
+  （RAM 盘，容器里很常见），自动改落到 `<DATA_DIR>/git-watch/stage`**——250 MB 的
+  `node_modules` 不该吃内存；显式给 `--stage-dir` 时照办但会警告。开跑前检查可用
+  空间（默认要求 ≥1 GiB，`--min-free` 可调）。
+
+pm2 常驻：
+
+```bash
+MOA_GIT_WATCH=1 pm2 start ecosystem.config.cjs                        # 只验证、不应用
+MOA_GIT_WATCH=1 MOA_GIT_WATCH_APPLY=1 pm2 start ecosystem.config.cjs  # 验证通过自动上线
+```
+
+`MOA_GIT_WATCH=1` 时同一份 `ecosystem.config.cjs` 追加 `moa-git-watch` 进程（与
+`moa` 并列），不设就只有 `moa`。pm2 下用环境变量传参（`args` 里的 JSON 会被
+拆坏）：`MOA_GIT_WATCH_APPLY=1`、
+`MOA_GIT_WATCH_RESTART`（JSON argv，默认 `["pm2","restart","moa"]`）、
+`MOA_GIT_WATCH_INTERVAL`（秒）、`MOA_GIT_WATCH_HEALTH_URL`。
+
+代价：每个新提交要真跑一次 `npm ci` → `build` → `typecheck` → `vitest`
+（约 1–2 分钟 CPU、约 250 MB 临时磁盘）。`--skip-tests` 去掉测试步骤（更快，
+只剩编译检查）；`--steps` 可以整组替换验证链。没有 `--apply` 时 watcher 只验证
+并记录，从不碰运行中的进程。
+
 ## 2. Docker（可选）
 
 仓库根 `Dockerfile` 为三阶段构建：
 
 1. `builder`：全 workspace `npm ci` + `npm run build`（tsc + dashboard → `webui/`）。
 2. `prod-deps`：只装根目录生产依赖（剥离 dashboard workspace 后仍由同一
-   `package-lock.json` 钉版本），`better-sqlite3` 在镜像内从源码编译，
-   不下载预编译包。
-3. `runtime`：`node:22-bookworm-slim` + `ca-certificates` + `gosu`，只带
-   `dist/`、`webui/`、生产 `node_modules` 与一份 `data-seed/` 种子模板
-   （约 228K；`MOHO_SEED_DIR=/app/data-seed` 使其同时是应用原生 seed 与
-   入口脚本首跑 seed 的来源，镜像内不再有 `/app/data`）。种子是
+   `package-lock.json` 钉版本），`better-sqlite3` 在镜像内从源码编译
+   （`node-gyp rebuild --force_build=1`，随后删掉 npm 包自带的 prebuilds；
+   普通 install 会优先用预编译二进制）。
+3. `runtime`：`node:22-bookworm-slim` + `ca-certificates` + `gosu`，只带运行期
+   所需的 `app.js`/`package.json`、`dist/`、`webui/`、生产 `node_modules`、
+   `docs/openapi.yaml`/`plugins/`/`extensions/` 等文件，外加一份
+   `data-seed/` 种子模板（约 105K；`MOHO_SEED_DIR=/app/data-seed` 使其同时是
+   应用原生 seed 与入口脚本首跑 seed 的来源，镜像内不再有 `/app/data`）。种子是
    allowlist-only：Dockerfile 按名逐个 `COPY` 模板文件（与
    `src/core/data-dir.ts` 的 `SEED_FILES` 同一份名单），唯一例外是
    `data/prompts/` 整目录 `COPY`——逐文件 COPY 中文文件名模板在
@@ -214,7 +270,9 @@ healthcheck 进程。
   覆盖）。热备 SQLite 请用其 backup 机制或先停 agent/容器再拷，不要
   在写入中直接拷 db+wal 文件组。`/data/tmp` 不需要备份，`/app`
   （镜像层）不含任何状态、不用备份。
-- 本地常驻：备份 `data/`（或自定义的 `MOHO_DATA_DIR`），同上。
+- 本地常驻：默认布局备份 `data/` 连同 `<APP_ROOT>/logs`、
+  `<APP_ROOT>/.secrets`；`MOHO_DATA_DIR` 指向树外时备份该目录
+  （`logs`、`.secrets` 随之落在其下），同上。
 
 ### 环境变量清单（部署相关）
 
@@ -222,7 +280,7 @@ healthcheck 进程。
 |---|---|---|
 | `PORT` | 无 | 平台注入（Maritime 契约 `18789`，forwarder 8080→18789）；入口脚本映射为 admin host/port。实测 dashboard GitHub 部署曾未注入，靠 `HOME=/data` 检测兜底等价语义。不要在 Maritime 上自设 `PORT`；本地 Docker 需自传或改设 `MOHO_ADMIN_HOST` |
 | `MOHO_PLATFORM` | 无 | 入口脚本检测 `HOME=/data` 后断言 `maritime`：首跑 setup 在 Private URL 后开放。手动设置等于断言私有鉴权门面，直绑公网绝不要设 |
-| `MOHO_DATA_DIR` | 镜像内 `/data/mohobot-data`；本地 `<APP_ROOT>/data` | 全部可变状态根目录。必须是进程环境变量；相对值相对 `MOHO_ROOT` 解析 |
+| `MOHO_DATA_DIR` | 镜像内 `/data/mohobot-data`；本地 `<APP_ROOT>/data` | 可变状态根目录（树内布局下 `logs`/`.secrets` 仍在 `<APP_ROOT>`，见 §1）。必须是进程环境变量；相对值相对 `MOHO_ROOT` 解析 |
 | `MOHO_ADMIN_TOKEN` | 无 | 预置 admin 主密钥（env secret）；预置后部署天然已 initialized、setup 关闭。Maritime/本地 loopback 不需要（setup 页建号）；普通公网非 loopback 部署必设 |
 | `MOHO_MARITIME_CHAT_TOKEN` | 无 | `POST /chat`、`GET /schedules`、`GET /readyz` 的 token；未设时仅 loopback 可调用 |
 | `MOHO_SCHEDULER_MODE` | `in-process` | `maritime` 时不跑进程内轮询，靠平台按 `/schedules` 唤醒（见 §3.1）；本地常驻保持默认 |
@@ -375,8 +433,8 @@ seed 只补缺不覆盖：redeploy/升级新增模板自动补齐，已有 confi
 - 限流：每对端地址默认 20 次/分钟（`MOHO_MARITIME_CHAT_RATE_PER_MINUTE`），
   超限 429 + `Retry-After`；单会话待处理上限 5。
 - 30 秒预算：默认等 25 秒（`MOHO_MARITIME_CHAT_TIMEOUT_MS`，上限钳 29 秒），
-  超时先回 `{response:"正在处理中…", pending:true}`，慢任务在后台继续，
-  回复在同会话下一次 POST 时交付（按序一问一答）。
+  超时先回 `{response:"正在处理中，请稍后再次发送消息获取回复。", pending:true}`，
+  慢任务在后台继续，回复在同会话下一次 POST 时交付（按序一问一答）。
 
 **调度互斥**（`MOHO_SCHEDULER_MODE`，默认 `in-process`）：
 

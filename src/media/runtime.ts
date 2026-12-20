@@ -26,6 +26,8 @@ export interface MediaRuntimeItem {
   mime?: string;
   size: number;
   sha256?: string;
+  /** Perceptual hash computed during download, when the format is decodable. */
+  aHash?: string;
   status: 'observed' | 'degraded' | 'unsupported' | 'failed' | 'rejected';
   observation?: VisionObservation;
   reason?: string;
@@ -163,6 +165,16 @@ export class MediaRuntime {
         const observation = cloneObservation(cached.value, true);
         return this.#observed(attachment, downloaded, observation, true);
       }
+      // Perceptual second tier: a re-encoded copy of an already-described
+      // image (different SHA-256, same 8x8 aHash within Hamming <= 4) reuses
+      // the stored observation instead of paying for another VLM call.
+      if (downloaded.aHash) {
+        const perceptual = this.#cache.findByHash(downloaded.aHash);
+        if (perceptual?.value) {
+          const observation = cloneObservation(perceptual.value, true);
+          return this.#observed(attachment, downloaded, observation, true);
+        }
+      }
 
       const observation = await this.#vision.observe({
         bytes: downloaded.bytes,
@@ -178,6 +190,7 @@ export class MediaRuntime {
           sha256: downloaded.sha256,
           size: downloaded.size,
           contentType: downloaded.contentType,
+          ...(downloaded.aHash ? { ahash: downloaded.aHash } : {}),
           value: cloneObservation(observation, false),
           ttlMs: this.#cacheTtlMs,
         });
@@ -205,6 +218,7 @@ export class MediaRuntime {
       mime: downloaded.contentType ?? attachment.contentType,
       size: downloaded.size,
       sha256: downloaded.sha256,
+      ...(downloaded.aHash ? { aHash: downloaded.aHash } : {}),
       status: observation.status,
       observation,
       cached,

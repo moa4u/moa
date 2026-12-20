@@ -233,17 +233,11 @@ export class Runtime {
         this.#logger.info({scope,revision:snapshot.state.activeRevision},'config publication activated; reloading runtime');
         try{
           const next=await this.#loader.reload();
-          for(const botConfig of next.bots){
-            const bot=this.#bots.get(botConfig.id);
-            if(!bot){this.#logger.info({bot:botConfig.id},'new bot in published config; restart required to activate');continue;}
-            const before=JSON.stringify(this.#config.bots.find(b=>b.id===botConfig.id));
-            const after=JSON.stringify(botConfig);
-            if(before===after)continue;
-            this.#logger.info({bot:botConfig.id},'bot config changed via publication; restarting');
-            bot.applyConfig(botConfig);
-            await this.#supervisor.restartComponent(bot.name);
-          }
-          this.#config=next;
+          // Same full-semantics application as the hot-reload path (shared
+          // queue): stop removed/disabled bots, start new ones, restart only
+          // changed ones. Never leaves a new bot unstarted or a removed bot
+          // running just because the event came from a publication.
+          await this.#enqueueConfigApply(next,`publication:${scope}@${snapshot.state.activeRevision}`);
           await activationReceipts.recordFromSnapshot(snapshot,{actor:'runtime-publication',now:publicationMachine.now(),detail:`activated revision ${snapshot.state.activeRevision} via publication`});
           this.#logger.info({scope,revision:snapshot.state.activeRevision},'config publication reload complete');
         }catch(error){
@@ -569,6 +563,72 @@ export class Runtime {
     }
   }
 
+  /** Serialises full-config application: the hot-reload dispatcher and config
+   * publication activation can fire for the same files, and both mutate the
+   * shared #bots / #config / supervisor state. */
+  #applyQueue: Promise<void> = Promise.resolve();
+
+  /**
+   * Full-semantics config application shared by the hot-reload dispatcher and
+   * config-publication activation: stop and unregister removed/disabled bots,
+   * start newly added ones, restart only bots whose resolved config changed,
+   * then apply the global chat-log and plugin log-level side effects. Failure
+   * of one bot's lifecycle is contained (logged, never fatal) so the previous
+   * good state is kept where possible.
+   */
+  async #applyResolvedConfig(next: ResolvedConfig, source: string): Promise<void> {
+    const previous = this.#config;
+    discordChatLog.configure(next.global.chatLog);
+    const enabled = new Map(next.bots.filter((config) => config.enabled).map((config) => [config.id, config]));
+    for (const id of [...this.#botFailures.keys()]) {
+      if (!enabled.has(id)) this.#botFailures.delete(id);
+    }
+    // Stop and unregister bots removed from config or explicitly disabled.
+    for (const [id, bot] of [...this.#bots]) {
+      if (enabled.has(id)) continue;
+      this.#logger.info({ bot: id, source }, 'bot removed or disabled by config; stopping');
+      try {
+        await this.#supervisor.stopComponent(bot.name);
+      } catch (error) {
+        this.#logger.warn({ bot: id, err: String(error) }, 'bot stop during config reload failed');
+      }
+      this.#supervisor.unregister(bot.name);
+      this.#bots.delete(id);
+    }
+    // Restart only bots whose config actually changed; start the new ones.
+    for (const botConfig of enabled.values()) {
+      const bot = this.#bots.get(botConfig.id);
+      if (!bot) {
+        this.#logger.info({ bot: botConfig.id, source }, 'new bot in config; starting');
+        if (this.#tryRegisterBot(botConfig, next.global)) {
+          const started = await this.#supervisor.startComponent(`bot:${botConfig.id}`);
+          if (!started) {
+            this.#logger.error(
+              { bot: botConfig.id },
+              'new bot failed to start; left registered as crashed for dashboard restart (continuing)',
+            );
+          }
+        }
+        continue;
+      }
+      const before = JSON.stringify(previous.bots.find((b) => b.id === botConfig.id));
+      const after = JSON.stringify(botConfig);
+      if (before === after) continue;
+      this.#logger.info({ bot: botConfig.id, source }, 'bot config changed; restarting');
+      bot.applyConfig(botConfig);
+      await this.#supervisor.restartComponent(bot.name);
+    }
+    this.#config = next;
+    applyPluginLogLevels(next.global.plugins.logLevels);
+  }
+
+  /** Queues one full-config application; both entry points share the queue. */
+  #enqueueConfigApply(next: ResolvedConfig, source: string): Promise<void> {
+    const run = this.#applyQueue.then(() => this.#applyResolvedConfig(next, source));
+    this.#applyQueue = run.catch(() => undefined);
+    return run;
+  }
+
   /** Hot reload dispatcher. Failure keeps the previous version running. */
   async #onReload(event: ReloadEvent): Promise<void> {
     // A persona edit (<DATA_DIR>/characters/*.md) changes the resolved
@@ -579,48 +639,7 @@ export class Runtime {
     // revision fencing also starts a fresh session per persona version).
     if (event.kind === 'config' || event.kind === 'character') {
       const next = await this.#loader.reload();
-      discordChatLog.configure(next.global.chatLog);
-      const enabled = new Map(next.bots.filter((config) => config.enabled).map((config) => [config.id, config]));
-      for (const id of [...this.#botFailures.keys()]) {
-        if (!enabled.has(id)) this.#botFailures.delete(id);
-      }
-      // Stop and unregister bots removed from config or explicitly disabled.
-      for (const [id, bot] of [...this.#bots]) {
-        if (enabled.has(id)) continue;
-        this.#logger.info({ bot: id }, 'bot removed or disabled by config; stopping');
-        try {
-          await this.#supervisor.stopComponent(bot.name);
-        } catch (error) {
-          this.#logger.warn({ bot: id, err: String(error) }, 'bot stop during config reload failed');
-        }
-        this.#supervisor.unregister(bot.name);
-        this.#bots.delete(id);
-      }
-      // Restart only bots whose config actually changed.
-      for (const botConfig of enabled.values()) {
-        const bot = this.#bots.get(botConfig.id);
-        if (!bot) {
-          this.#logger.info({ bot: botConfig.id }, 'new bot in config; starting');
-          if (this.#tryRegisterBot(botConfig, next.global)) {
-            const started = await this.#supervisor.startComponent(`bot:${botConfig.id}`);
-            if (!started) {
-              this.#logger.error(
-                { bot: botConfig.id },
-                'new bot failed to start; left registered as crashed for dashboard restart (continuing)',
-              );
-            }
-          }
-          continue;
-        }
-        const before = JSON.stringify(this.#config.bots.find((b) => b.id === botConfig.id));
-        const after = JSON.stringify(botConfig);
-        if (before === after) continue;
-        this.#logger.info({ bot: botConfig.id }, 'bot config changed; restarting');
-        bot.applyConfig(botConfig);
-        await this.#supervisor.restartComponent(bot.name);
-      }
-      this.#config = next;
-      applyPluginLogLevels(next.global.plugins.logLevels);
+      await this.#enqueueConfigApply(next, `hot-reload:${event.kind}`);
       return;
     }
 

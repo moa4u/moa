@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { computeImageAHash } from './ahash.js';
 import { isSafeAttachmentUrl } from './attachments.js';
 
 export interface MediaDownloadOptions {
@@ -18,6 +19,8 @@ export interface DownloadedMedia {
   contentType?: string;
   finalUrl: string;
   redirects: number;
+  /** Cheap perceptual hash (8x8 aHash) when the bytes could be decoded; absent otherwise. */
+  aHash?: string;
 }
 
 export type MediaDownloadErrorCode =
@@ -162,7 +165,19 @@ export class SafeMediaDownloader {
         const bytes = new Uint8Array(size);
         let offset = 0;
         for (const chunk of chunks) { bytes.set(chunk, offset); offset += chunk.byteLength; }
-        return { bytes, sha256: hash.digest('hex'), size, contentType: contentType(response), finalUrl: current, redirects };
+        const type = contentType(response);
+        // Best-effort perceptual hash for the second-tier dedup cache; a
+        // decode failure must never fail the download itself.
+        const aHash = computeImageAHash(bytes, type);
+        return {
+          bytes,
+          sha256: hash.digest('hex'),
+          size,
+          ...(type ? { contentType: type } : {}),
+          finalUrl: current,
+          redirects,
+          ...(aHash ? { aHash } : {}),
+        };
       }
     } finally {
       clearTimeout(timer);

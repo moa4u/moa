@@ -1,18 +1,18 @@
 # Admin API module boundaries
 
-核对日期：2026-12-13（v1 注册表部分见文末，最终基线 `b7b5108`）。
+核对日期：2026-12-20（HEAD `533a19e4`；历史：2026-12-13 docs-final2 最终基线 `b7b5108`）。
 
 ## Request pipeline
 
-所有管理 API 请求必须按以下顺序执行：
+保留的旧 `/api/*` 管理请求必须按以下顺序执行；`/api/v1/*` 由注册表分发，session 路由走同一条 认证 → 权限/scope → confirmation → 审计 链（public 路由在认证前分发）：
 
 1. AdminServer 处理未初始化时的 Bootstrap、登录、Setup 状态和静态资源路由。
 2. 提取 Session Token 并完成认证；未认证请求记录拒绝审计。
-3. 通过 routePolicy(method, pathname) 查找领域权限、风险级别和是否需要二次确认；没有 policy 的路由拒绝执行。
+3. 通过 routePolicy(method, pathname) 查找领域权限、风险级别和是否需要二次确认；没有 policy 的路由拒绝执行（例外：`GET /api/openapi.json` 仅要求认证，由 `#openApi` 直接提供）。
 4. 使用 RBAC 检查 principal 权限。
 5. 对高风险操作校验/消费服务端确认 nonce。
 6. 调用 AdminApiRouter 将请求分派至领域 handler。
-7. 对允许/拒绝结果写入审计；异常按已知 HttpError 状态映射，其余异常做安全 500 响应。
+7. 对允许/拒绝结果写入审计；异常按已知 HttpError 状态映射，其余异常返回安全错误响应（未知异常 400）。
 
 **领域 handler 不负责认证、RBAC、确认 nonce 或审计入口。** 不允许为了方便在 handler 内加绕过 Route Policy 的独立 API。
 
@@ -20,16 +20,16 @@
 
 | Module | Responsibility |
 |---|---|
-| src/admin/server.ts | HTTP listener、Bootstrap/Login、认证、Route Policy、RBAC、nonce、审计、静态资源 |
-| src/admin/api-router.ts | 组装 Router Context、传递 request context、按顺序委派领域 handler |
-| api-routes/models.ts | Provider、Model Catalog/Health/Operations、Bot、Gateway 和本地插件重载 |
-| api-routes/ops.ts | 管理动作、系统健康、Runtime metrics、结构化日志、会话/聊天记录、Operator 工具审计 |
-| api-routes/config-users.ts | 配置发布、ACK/rollback/activation receipt、管理员账号 CRUD |
-| api-routes/characters-mcp.ts | 角色 CRUD/import/cross-chat、MCP policy/tools/audit/call |
-| api-routes/memory.ts | Semantic/Expression/Jargon memory 管理、审核、回收站、恢复、导出/导入 dry-run |
-| api-routes/knowledge.ts | Knowledge Base、文档、搜索与绑定 |
-| api-routes/world.ts | World、Future Tasks、Outbox reconcile、Device/Affinity、Guild plan |
-| api-routes/helpers.ts | 无状态 query 参数解析与 Ops service guard |
+| src/admin/server.ts | HTTP listener、Bootstrap/Login、认证、Route Policy、RBAC、nonce、审计、静态资源、v1 注册表分发、Maritime 契约 |
+| src/admin/api-router.ts | 组装 Router Context、传递 request context、按顺序委派保留的旧 `/api/*` handler（mcp/ops/memory） |
+| v1/domains/providers.ts、bots.ts、plugins.ts、moho.ts | Provider、Model Catalog/Health/Operations、Bot、Gateway 和本地插件重载 |
+| api-routes/ops.ts | 保留的旧 admin health、ops/chat-log（管理动作、metrics、日志、会话、Operator 审计在 v1 域） |
+| v1/domains/config.ts、account.ts、moho.ts | 配置发布、ACK/rollback/activation receipt、管理员账号 CRUD |
+| v1/domains/personas.ts、moho.ts、api-routes/mcp.ts | 角色 CRUD/import/cross-chat、MCP policy/tools/audit/call |
+| v1/domains/moho.ts、api-routes/memory.ts | Semantic/Expression/Jargon memory 管理、审核、回收站、恢复、导出/导入 dry-run；保留的旧 semantic-index 回填 |
+| v1/domains/knowledge.ts | Knowledge Base、文档、搜索与绑定 |
+| v1/domains/moho.ts | World、Future Task reconcile、Outbox reconcile、Device/Affinity、Guild plan |
+| api-routes/helpers.ts | 无状态 query 参数解析 |
 | api-types.ts / api-errors.ts | ApiResult 与带 HTTP 状态的内部错误类型 |
 
 ## Compatibility and invariants
@@ -37,8 +37,8 @@
 - API path、HTTP method、response body、RBAC permission string、Route Policy risk/confirmation 定义在此次抽取中不改变。
 - 业务 service 仍通过依赖注入传入；Router 不创建第二套 auth、storage 或 audit 实例。
 - 静态资源由 AdminServer 提供：Vue Dashboard 构建产物在 webui/，托管于 /（/dashboard/ 为别名）。
-- 领域 handler 返回 undefined 表示未匹配，让后续 handler/404 继续处理；匹配的 handler 返回 ApiResult 或抛 HttpError。
-- 新增 endpoint 必须同步增加 Route Policy、RBAC/permission test、AdminServer integration test、相应领域 handler 和 WebUI 状态。
+- 领域 handler 返回 undefined 表示未匹配，让后续 handler 继续处理；全部未匹配时 fail-closed 403。匹配的 handler 返回 ApiResult 或抛 HttpError。
+- 新增 endpoint 必须同步增加 Route Policy（`/api/v1` 由 `defineRoute` 元数据派生）、RBAC/permission test、AdminServer integration test、相应领域 handler 和 WebUI 状态。
 - 不要让前端菜单隐藏取代服务端授权；不要在 handler 里信任前端传入的 principal/role。
 
 ## Verification
@@ -47,17 +47,20 @@
 
 ## /api/v1 注册表架构（AstrBot 适配层）
 
-核对日期：2026-12-13（docs-final2 终刷，最终基线 `b7b5108`）。parity
-域清单与剩余 degraded 6 条逐条归类见
+核对日期：2026-12-20（HEAD `533a19e4`；历史：2026-12-13 docs-final2
+最终基线 `b7b5108`）。parity
+域清单与剩余 degraded 20 条逐条归类见
 [`ASTRBOT_PARITY.md`](ASTRBOT_PARITY.md)。全域接线已落地：注册表
-421 条（real 415 / degraded 6 / unsupported 0），SDK 334 操作差集零、
-extra 87（moho 域 74 + 其余别名 13），OpenAPI v1 段 421 操作
-（全 spec 538 操作 / 433 路径），棘轮 6、degraded-all 兜底 0
-（均为该基线实测：gen 脚本静态提取 + 三个 `--check` 全绿 +
-acceptance 爬虫 PASS，failedRoutes=0，见 ASTRBOT_PARITY 验收节）。
+430 条（real 410 / degraded 20 / unsupported 0），SDK 334 操作差集零、
+extra 96（moho 域 75 + 其余 21），OpenAPI v1 段 430 操作
+（全 spec 446 操作 / 351 路径），棘轮 20、degraded-all 兜底 0
+（均为 HEAD 实测：gen 脚本静态提取 + 三个 `--check` 全绿；
+acceptance 爬虫 HEAD 未复跑，最近一次为 b7b5108 基线 PASS，
+failedRoutes=0，见 ASTRBOT_PARITY 验收节；b7b5108 基线为注册表
+421 = real 415 / degraded 6、棘轮 6）。
 legacy 形状兜底 `src/admin/astrbot-v1.ts` 已删除、legacy 域已清空
 （`domains/legacy.ts` 注册 0 条）；旧 `/api` 迁移的 v1 侧完成
-（moho 域 74 条全 real），旧后端路由一条未删。
+（moho 域 75 条全 real），旧后端路由退役进展见 OLD_API_RETIREMENT。
 新能力一句话：skills 本地包 + Neo 本地候选/发布流水线真实现、
 trace 摘要历史、webhooks HMAC 回调（签名格式见 [WEBHOOKS.md](WEBHOOKS.md)：GitHub 式 X-Hub-Signature-256 标准头 + Moho 头兼容）、三条 chat WS（chat/ws +
 unified-chat/ws + live-chat/ws 语音管线真 WebSocket）、TTS
@@ -71,9 +74,11 @@ chat views actions/outcome、TOTP setup/recovery（RFC 6238 +
 恢复码 + 登录第二因子）、updates/core+dashboard 与 system/restart
 （opt-in 受控，默认拒绝）、files 字节配额；provider 类型
 chat/embedding/tts/stt/rerank/decision 均已 runtime 消费，
-无 stored-only 类型。剩余 degraded 6 条全部有意诚实 degraded
-（plugin-sources 写面 4、bot-types registration 1、pip/install 1），
-均明确错误 + 替代路径。
+无 stored-only 类型。剩余 degraded 20 条全部有意诚实 degraded
+（agent-configs 5、plugin-sources 5、plugins/market 2、
+subagents/config 2、updates/core+dashboard 2、agent-runtimes 1、
+bot-types registration 1、system/restart 1、pip/install 1），
+均明确错误或空态 + 替代路径。
 
 ### 单一事实源：defineRoute 注册表
 
@@ -81,7 +86,7 @@ chat/embedding/tts/stt/rerank/decision 均已 runtime 消费，
   `defineRoute({ method, path, action, permission?, risk, confirmation, auth, status, transport, handler })`
   字面量声明（`src/admin/v1/registry.ts`）。元数据必须保持字面量，
   生成脚本靠静态提取读它，不执行 handler。
-- `defineRoute` 在 import 时校验并冻结：path 必须以 `/api/v1/` 开头；
+- `defineRoute` 在 import 时校验并冻结：path 必须以 `/api/v1/` 开头（或为 `/api/v1` 根路径）；
   `risk: 'impact'|'dangerous'` 必须 `confirmation: true`；
   confirmation 必须有 permission 绑定 nonce；`auth: 'public'` 不得声明
   permission；`transport: 'ws'` 必须是 GET。校验失败直接抛错（域文件
@@ -112,17 +117,17 @@ binary/sse/ws 不包信封。
 - 未实现路由用 `degradedRoute`（`src/admin/v1/degraded.ts`）注册：
   读操作返回形状正确的空状态（页面渲染为空，不报错），写/流操作返回
   显式错误信封（degraded 409 / unsupported 501），**禁止假装成功**。
-- `domains/degraded-all.ts` 是生成文件：前端生成 client
-  （`dashboard/src/api/generated/openapi-v1/sdk.gen.ts`，334 操作/249 路径）
+- `domains/degraded-all.ts` 是生成文件：冻结的 v1 操作清单
+  （`src/admin/v1/sdk-routes.json`，334 操作/249 路径，从已删除的前端生成 client 抽取）
   里未被域文件实现的每条路由都在此以 degraded 注册，保证前端调用不 404/403。
-  该文件已清零（最终基线 `b7b5108` 实测 `degraded=0`，只剩空清单）：
+  该文件已清零（HEAD `533a19e4` 实测 `degraded=0`，只剩空清单）：
   剩余 degraded 全部是域文件内显式标注。
-- `src/admin/v1/degraded-ratchet.json` 是棘轮清单（最终基线
-  `b7b5108` count=6 = degraded 6 + unsupported 0，
-  expires 2027-01-31；历史 322 → 243 → … → 44（363 基线）→
-  40（392 基线）→ 31 → 8 → 6）：
-  degraded/unsupported 数量**只许缩小**；域实现一条、重跑生成脚本，
-  清单就少一条。
+- `src/admin/v1/degraded-ratchet.json` 是棘轮清单（HEAD
+  `533a19e4` count=20 = degraded 20 + unsupported 0；b7b5108 基线为
+  count=6，expires 2027-01-31；历史 322 → 243 → … → 44（363 基线）→
+  40（392 基线）→ 31 → 8 → 6 → 18（诚实化修订）→ 20（4.28 对照批））：
+  degraded/unsupported 数量**只许缩小**（诚实化重分类除外，见历史 6 → 18）；
+  域实现一条、重跑生成脚本，清单就少一条。
 
 ### 生成脚本（改域后必跑，--check 进契约测试）
 
@@ -142,8 +147,8 @@ openapi.yaml 的 v1 段）。
 
 **语义先说清：v1 的 confirmation 不是人工确认，也不是安全审批。**
 AstrBot 页面不懂这套流程，前端 http 拦截器会自动领取 nonce 并补齐
-（见下），整个过程没有人看过、批过这次操作；任何持有有效 session
-或 scope 覆盖目标路由的 API key 的调用方，也都能直接
+（见下），整个过程没有人看过、批过这次操作；任何对目标路由有权限的
+session 或 scope 覆盖且 access 允许目标路由的 API key 的调用方，也都能直接
 `POST /api/confirmations` 程序化领 nonce。因此不要把
 「带了 confirmation nonce」当作「管理员已确认/已批准」的证据，
 它不抬高权限门槛，安全边界仍是认证 + RBAC/API-key scope + 审计。
@@ -169,12 +174,11 @@ principal + permission + method/path + payload 摘要上，单次消费、
 专属页的 v1 写操作由页面显式两步确认（`dashboard/src/api/moho.ts`
 的 `confirmed()`，目标为 v1 路径）。因此 `POST /api/confirmations` 在
 v1 等价签发口出现前是保留接口，见 parity 文档的旧 /api 退场标准。
-已知限制（bridge multipart 上传 confirmation）：前端自动补 nonce
-只能绑定 JSON object 请求体，FormData/二进制无法按 object 绑定
-（`dashboard/src/api/http.ts` 的 `confirmationBody` 返回 null），
-multipart 上传类 confirmation 路由在浏览器侧不会自动补 nonce、
-会看到原始 409；服务端 multipart digest confirmation 链本身可用，
-该限制待前端/bridge 侧解决。
+上传类请求（multipart/二进制）：前端把 FormData/Blob 序列化为确定字节，
+按服务端 `digestPayload` 同形状的 `{ __v1Transport, contentType, size, sha256 }`
+摘要预领 nonce，409 重试复用同一份字节（`dashboard/src/api/http.ts`
+的 `serializeUploadBody`）；未成功序列化的请求体仍按原样发出，
+会看到原始 409。
 
 ### Confirmation 的 API-key 通道
 
@@ -191,7 +195,7 @@ scope 而非角色（`apiKeyScopesFor`），无 scope 映射的管理路由直�
 - 签发的 nonce 与 session 版同为单次、绑定 method+path+body，但 TTL 更短
   （60s）；消费时 scope 已校验的 apikey principal 以 `scopeAuthorized`
   通过 confirmation 链，不要求 viewer 角色过 `can()`。
-- 每次签发尝试（成功/拒绝）都以 apikey id 写审计。
+- 每次签发尝试（成功/拒绝）都写审计；有效 key 的记录带 apikey id。
 
 ### API key 读写分级（access）
 
@@ -204,13 +208,15 @@ scope（bot/provider/persona/…）只分领域，不分读写；读写由与 sc
 - `'read'` key 只能调读路由，调写路由一律 403（`forbidden: api key
   scope`），包括为写路由领 confirmation nonce。判定按注册表元数据
   （`risk` + RBAC `permission`，见 `isWriteRoute`），不只看 HTTP 方法：
-  GET 的 chat/ws、chat/sessions/new 是写；POST 的 conversations/export、
-  dry-run 等纯读查询仍可读；PUT/PATCH/DELETE 恒为写。access 是上限：
+  GET 的 chat/ws、chat/sessions/new 是写；POST 的 conversations/export
+  等 risk read + `.read` permission 的查询仍可读；risk read 但 permission
+  不以 `.read` 结尾（如 `stats/ghproxy/test` 的 `config.write`）仍按写处理；
+  PUT/PATCH/DELETE 恒为写。access 是上限：
   只读 key 即使带 `config:edit_admin`/`chat:admin` 也写不了。
 - `'write'` key 在其 scope 内可读可写（仍受 confirmation 等既有链约束）。
 - **存量 key 兼容**：分级前创建的 key 在 `api-keys.db` 里 `access` 为
-  NULL，迁移只加列不改行；这类 key 保持原有可写行为，列表/创建响应以
-  `access: 'write', legacy: true` 标注，dashboard 显示「旧版·可写」。
+  NULL，迁移只加列不改行；这类 key 保持原有可写行为，列表响应以
+  `access: 'write', legacy: true` 标注，dashboard 把这类 key 标为「旧版密钥」。
   建议轮换：吊销旧 key，按实际需要重建只读或可写 key。新 key 一律存
   显式 access，不再产生 legacy。
 
@@ -247,7 +253,7 @@ Maritime 是兼容目标（主部署为本地常驻 Node 进程，见 DEPLOY.md�
 | `GET /health` | 无 | 最小 `{status:"ok"}`，无副作用（不写审计、不触发 wake） |
 | `GET /readyz` | 同 /chat 门 | 就绪探针 |
 | `POST /chat` | token 或 loopback | 正式 MessagePipeline 入口（非 debug-chat 旁路）；`context` 字段只为契约兼容接收后丢弃，不落盘/不进 prompt；无 runner 时 503 不伪造回复；按 peer 与会话队列限流 |
-| `GET /schedules` | token 或 loopback | 由 FutureTask 派生的调度清单 |
+| `GET /schedules` | token 或 loopback | FutureTask + interval 任务派生的调度清单 |
 
 鉴权门：配置了 token（`MOHO_MARITIME_CHAT_TOKEN` 或注入选项）时须带
 `x-maritime-token` 或 `Authorization: Bearer`；未配置时仅 loopback

@@ -38,6 +38,40 @@ export function nextImportedPersonaId(
   existingIds: string[],
   baseId: string,
 ): { id: string; renamed: boolean };
+export interface ParsedPersonaItem {
+  id: string;
+  name: string;
+  prompt: string;
+  beginDialogs: string[];
+}
+export interface PersonaImportPayloadItem {
+  id?: string;
+  name: string;
+  prompt: string;
+  begin_dialogs?: string[];
+}
+export interface PersonaImportRow {
+  fileName: string;
+  name: string;
+  id: string;
+  promptLength: number;
+  beginDialogs: string[];
+  status: 'ready' | 'error';
+  errors: string[];
+  item: PersonaImportPayloadItem | null;
+}
+export function normalizePersonaImportId(value: unknown): string;
+export function parsePersonaText(
+  text: string,
+  fileName?: string,
+): { items: ParsedPersonaItem[]; error?: string };
+export function personaImportIssues(
+  item: ParsedPersonaItem | null,
+): string[];
+export function parsePersonaImportFiles(
+  files: Array<{ name?: string; fileName?: string; text?: string }>,
+): PersonaImportRow[];
+export function personaImportItems(rows: PersonaImportRow[]): PersonaImportPayloadItem[];
 export function reorderAfterDrop(
   items: Array<{ id: string; type: 'persona' | 'folder' }>,
   draggedId: string,

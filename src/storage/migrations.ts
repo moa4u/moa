@@ -110,6 +110,8 @@ const CHAT_LOG_COLUMNS = [
   ['username', 'TEXT', 0, 0], ['content', 'TEXT', 0, 0], ['mentions_bot', 'INTEGER', 0, 0], ['bot_id', 'TEXT', 0, 0],
   ['ts', 'TEXT', 0, 0], ['created_at', 'INTEGER', 0, 0],
 ] as const;
+/** Baseline plus the nullable reply_to extension that storage/chatlog.ts adds in place at attach time. */
+const CHAT_LOG_COLUMNS_WITH_REPLY_TO = [...CHAT_LOG_COLUMNS, ['reply_to', 'TEXT', 0, 0]] as const;
 const LEDGER_COLUMNS = [
   ['version', 'INTEGER', 0, 1], ['name', 'TEXT', 1, 0], ['checksum', 'TEXT', 1, 0], ['applied_at', 'INTEGER', 1, 0],
 ] as const;
@@ -187,7 +189,7 @@ function validateV1(db: DatabaseHandle): void {
   const unexpected = tables.filter((table) => !['kv', 'chat_log', 'schema_migrations'].includes(table));
   if (unexpected.length) throw new SchemaMismatchError(`current SQLite schema contains unexpected tables: ${unexpected.join(', ')}`);
   assertColumns(db, 'kv', KV_V1_COLUMNS);
-  assertColumns(db, 'chat_log', CHAT_LOG_COLUMNS);
+  assertChatLogColumns(db);
   assertColumns(db, 'schema_migrations', LEDGER_COLUMNS);
   if (!indexExists(db, 'idx_kv_expires_at') || !indexExists(db, 'idx_chat_log_channel_ts')) {
     throw new SchemaMismatchError('current SQLite schema is missing required indexes');
@@ -268,6 +270,20 @@ function assertColumns(db: DatabaseHandle, table: string, expected: readonly (re
   const normalized = actual.map((column) => [column.name, column.type.toUpperCase(), column.notnull, column.pk] as const);
   if (JSON.stringify(normalized) !== JSON.stringify(expected)) {
     throw new SchemaMismatchError(`table ${table} columns do not match the expected schema`);
+  }
+}
+
+/**
+ * The v1 chat_log may already carry the nullable reply_to extension column
+ * that storage/chatlog.ts adds in place at attach time. Exactly the baseline
+ * shape or baseline + reply_to is valid; anything else is drift.
+ */
+function assertChatLogColumns(db: DatabaseHandle): void {
+  const actual = db.prepare(`PRAGMA table_info(${JSON.stringify('chat_log')})`).all() as ColumnInfo[];
+  const normalized = actual.map((column) => [column.name, column.type.toUpperCase(), column.notnull, column.pk] as const);
+  const accepted = [CHAT_LOG_COLUMNS, CHAT_LOG_COLUMNS_WITH_REPLY_TO];
+  if (!accepted.some((expected) => JSON.stringify(normalized) === JSON.stringify(expected))) {
+    throw new SchemaMismatchError('table chat_log columns do not match the expected schema');
   }
 }
 

@@ -164,6 +164,10 @@ function configKey(config: McpServerConfig): string {
     cwd: config.cwd ?? '',
     url: config.url ?? '',
     headers: sortRecord(config.headers),
+    // "policy omitted" (undefined -> manager applies defaultPolicy) and
+    // "policy: []" (explicit allow-nothing) are DIFFERENT configs; conflating
+    // them made a deny-all after restart unsavable from the dashboard.
+    policySpecified: config.policy !== undefined,
     policy: (config.policy ?? []).map((rule) => [rule.pattern, rule.minRole]),
   });
 }

@@ -143,7 +143,10 @@ export function formatSongBlock(detail: SongDetail): string {
     })
     .filter(Boolean);
   if (credits.length > 0) lines.push(credits.join(' / '));
-  if (detail.bvid) lines.push(`BV号：${detail.bvid}`);
+  if (detail.bvid && /^BV[0-9A-Za-z]{10}$/.test(detail.bvid)) {
+    lines.push(`BV号：${detail.bvid}`);
+    lines.push(`试听链接：https://www.bilibili.com/video/${detail.bvid}`);
+  }
   lines.push(detail.lyrics);
   return lines.join('\n');
 }

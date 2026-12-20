@@ -834,6 +834,84 @@ describe('v1 moho domain fourth batch (remaining C-class) handlers', () => {
     })).rejects.toMatchObject({ status: 400 });
   });
 
+  it('characters import attaches persona meta only when a folder is requested', async () => {
+    const characters = new CharacterCatalog(root, { dataDir: root });
+    const metaKey = 'persona-meta:v1';
+    const folderState = (personas: Rec = {}) => ({
+      version: 1,
+      folders: [{
+        folder_id: 'group', name: 'Group', parent_id: null, description: null,
+        sort_order: 0, created_at: '', updated_at: '',
+      }],
+      personas,
+    });
+    await storage.save(metaKey, folderState());
+
+    const imported = await call('POST', '/api/v1/moho/characters/import', {
+      deps: { characters },
+      body: {
+        folder_id: 'group',
+        items: [
+          {
+            id: 'alice', name: 'Alice', prompt: 'You are Alice, a helpful test character.',
+            begin_dialogs: ['hi', 'hello'],
+          },
+          { id: 'bob', name: 'Bob', prompt: 'You are Bob, another test character here.' },
+        ],
+      },
+    });
+    expect(imported.body.data.report.imported.map((r: Rec) => r.id)).toEqual(['alice', 'bob']);
+    expect(imported.body.data.folder_id).toBe('group');
+    let state = await storage.get<Rec>(metaKey);
+    expect(state!.personas.alice).toMatchObject({
+      folder_id: 'group', sort_order: 0, begin_dialogs: ['hi', 'hello'],
+    });
+    expect(state!.personas.bob).toMatchObject({ folder_id: 'group', sort_order: 1 });
+
+    const dry = await call('POST', '/api/v1/moho/characters/import', {
+      deps: { characters },
+      body: {
+        dryRun: true,
+        folderId: 'group',
+        items: [{ id: 'carol', name: 'Carol', prompt: 'You are Carol, a previewed test character.' }],
+      },
+    });
+    expect(dry.body.data.report.imported.map((r: Rec) => r.id)).toEqual(['carol']);
+    state = await storage.get<Rec>(metaKey);
+    expect(state!.personas.carol).toBeUndefined();
+    expect(await characters.get('carol')).toBeUndefined();
+
+    const rootImport = await call('POST', '/api/v1/moho/characters/import', {
+      deps: { characters },
+      body: {
+        folder_id: null,
+        items: [{ id: 'dave', name: 'Dave', prompt: 'You are Dave, a root folder test character.' }],
+      },
+    });
+    expect(rootImport.body.data.folder_id).toBeNull();
+    state = await storage.get<Rec>(metaKey);
+    expect(state!.personas.dave).toMatchObject({ folder_id: null, sort_order: 0 });
+
+    await expect(call('POST', '/api/v1/moho/characters/import', {
+      deps: { characters },
+      body: {
+        folder_id: 'missing',
+        items: [{ id: 'erin', name: 'Erin', prompt: 'You are Erin, a missing folder test character.' }],
+      },
+    })).rejects.toMatchObject({ status: 404 });
+    expect(await characters.get('erin')).toBeUndefined();
+
+    const plain = await call('POST', '/api/v1/moho/characters/import', {
+      deps: { characters },
+      body: {
+        items: [{ id: 'frank', name: 'Frank', prompt: 'You are Frank, a legacy contract test character.' }],
+      },
+    });
+    expect(plain.body.data.folder_id).toBeUndefined();
+    state = await storage.get<Rec>(metaKey);
+    expect(state!.personas.frank).toBeUndefined();
+  });
+
   it('mcp policy is the real default policy, audit/call reuse the manager', async () => {
     const policy = await call('GET', '/api/v1/moho/mcp/policy');
     expect(Array.isArray(policy.body.data.rules)).toBe(true);

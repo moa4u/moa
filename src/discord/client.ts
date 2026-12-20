@@ -31,6 +31,7 @@ import type { EventBus } from '../core/event.js';
 import { registerSecret, type Logger } from '../core/logger.js';
 import type { BotId, EmbedCard, MohoMessageDelete, MohoMessageLocation, MohoMessageUpdate, MohoThreadLifecycle, OutboundMessage } from '../core/types.js';
 import { chunkContent, sanitizeOutbound, toMohoMessage } from './adapter.js';
+import { isStopCommand, StopRequestHandler } from './stop.js';
 import type { DeliveryResult, Gateway, GatewayStatus } from '../platform/types.js';
 import { persistChat } from '../pipeline/persist.js';
 import { WorldStore } from '../admin/world.js';
@@ -147,6 +148,7 @@ export class DiscordGateway implements Gateway {
   #reconnects = 0;
   #lastError: string | undefined;
   #presenceTimer?: NodeJS.Timeout;
+  readonly #stops: StopRequestHandler;
 
   constructor(opts: DiscordGatewayOptions) {
     this.botId = opts.botId;
@@ -156,6 +158,16 @@ export class DiscordGateway implements Gateway {
     this.#dataDir = opts.dataDir;
     this.#logger = opts.logger.child({ gateway: 'discord', botId: opts.botId });
     this.name = `gateway:discord:${opts.botId}`;
+    // Chat-side /stop support: watches this bot's generation traces and turns
+    // an intercepted `/stop` into the pipeline's own interrupt & merge path.
+    // Never sees message text beyond the exact command match in #onMessage.
+    this.#stops = new StopRequestHandler({
+      botId: opts.botId,
+      events: opts.events,
+      logger: this.#logger,
+      send: async (out) => this.send(out),
+      userScopedSessions: opts.config.session.scope === 'user',
+    });
   }
 
   // ---------------------------------------------------------------- lifecycle
@@ -263,6 +275,7 @@ export class DiscordGateway implements Gateway {
   async stop(): Promise<void> {
     if (this.#presenceTimer) clearInterval(this.#presenceTimer);
     this.#presenceTimer = undefined;
+    this.#stops.dispose();
     const client = this.#client;
     this.#client = null;
     this.#ready = false;
@@ -543,6 +556,15 @@ export class DiscordGateway implements Gateway {
 
     // Persist only messages that passed the bot's access and response filters.
     void persistChat(moho).catch(() => {});
+    // Chat-side /stop: never forwarded as chat. The gateway turns it into a
+    // mention-only, empty-content turn for the same channel so the pipeline's
+    // own interrupt & merge path aborts the caller's in-flight reply. The
+    // mention markup was already stripped by toMohoMessage, so "@bot /stop"
+    // matches too.
+    if (!message.author.bot && isStopCommand(content)) {
+      await this.#stops.handle(moho);
+      return;
+    }
     this.#events.emit('message:create', { message: moho });
   }
 

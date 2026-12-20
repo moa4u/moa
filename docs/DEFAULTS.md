@@ -63,3 +63,7 @@ jsonl storage、keyword memory）默认**不加载**，启动日志会明示跳�
 不静默降级丢数据）与 `supervisor.crashOnUnhandled: false`（未处理
 rejection 记录后继续）是安全/韧性默认，不是功能开关，保持不变，
 也不提供 dashboard 开关。
+
+## 采样惩罚透传（frequency/presence penalty）
+
+`ai.options` 是自由透传的 provider 参数：写 `options: { frequency_penalty: 0.6, presence_penalty: 0.2 }` 即随每次 `/chat/completions` 请求原样下发（见 `src/ai/openai-compatible.ts`，options 先展开、核心键后写，覆盖不了 model/messages）。按 OpenAI 规范两者取值 −2..2，建议从 0.3–0.8 小步试起；这是 provider 参数而非功能开关，不在上表 21 项内。

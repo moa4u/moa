@@ -378,6 +378,67 @@ function personaSortOrdersIn(
 }
 
 // ---------------------------------------------------------------------------
+// 批量导入的 meta 归属（characters/import 只写 .md 文件，不写 meta）
+// ---------------------------------------------------------------------------
+
+/** 导入入口复用 folder_id 归一化：null / '' / 'default' 都是根目录。 */
+export function personaFolderIdInput(value: unknown): string | null {
+  return folderIdValue(value, 'folder_id');
+}
+
+/** 写盘前预检目标文件夹，避免导入成功一半才发现 meta 归属无效。 */
+export async function requirePersonaFolders(
+  storage: Storage,
+  folderIds: Array<string | null>,
+): Promise<void> {
+  const state = await readState(storage);
+  for (const folderId of folderIds) requireFolder(state, folderId);
+}
+
+export interface ImportedPersonaMeta {
+  personaId: string;
+  folderId?: string | null;
+  beginDialogs?: string[];
+}
+
+/**
+ * 把 characters/import 落盘的人格追加进 persona meta，让它们出现在人格
+ * 文件夹树里。新条目排在目标文件夹末尾；已在该文件夹的条目保持顺序。
+ */
+export async function attachImportedPersonaMeta(
+  storage: Storage,
+  entries: ImportedPersonaMeta[],
+): Promise<void> {
+  const list = entries.filter((entry) => entry.personaId.length > 0);
+  if (list.length === 0) return;
+  await mutateState(storage, (state) => {
+    const now = new Date().toISOString();
+    for (const entry of list) {
+      const folderId = entry.folderId ?? null;
+      requireFolder(state, folderId);
+      const existing = state.personas[entry.personaId];
+      const sortOrder =
+        existing && existing.folder_id === folderId
+          ? existing.sort_order
+          : nextSortOrder(
+              Object.values(state.personas)
+                .filter((item) => item.folder_id === folderId)
+                .map((item) => item.sort_order),
+            );
+      state.personas[entry.personaId] = {
+        folder_id: folderId,
+        sort_order: sortOrder,
+        begin_dialogs: entry.beginDialogs ?? existing?.begin_dialogs ?? [],
+        tools: existing?.tools ?? null,
+        skills: existing?.skills ?? null,
+        custom_error_message: existing?.custom_error_message ?? null,
+        created_at: existing?.created_at ?? now,
+      };
+    }
+  });
+}
+
+// ---------------------------------------------------------------------------
 // personas CRUD
 // ---------------------------------------------------------------------------
 

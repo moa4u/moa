@@ -1,6 +1,6 @@
 # moa
 
-> 原名 MohoBot，2026-12-19 改名 moa。GitHub 仓库名 `mohodev/mohobot` 未改；
+> 原名 MohoBot，2026-12-19 改名 moa，仓库现为 `moa4u/moa`；
 > 内部标识（`MOHO_*` 环境变量、`/api/v1/moho/*`、`mohobot.db`、配置键等）
 > 为兼容保留，见下文各节。
 
@@ -48,6 +48,7 @@ printf 'hello\n' | MOHO_ADAPTER=console AI_API_KEY= npx tsx src/index.ts
 | `npm run dashboard:build` | 只构建 Dashboard 到 `webui/`（含类型检查） |
 | `npm run check-update` | 只检查本地 Git/Node 状态，不联网、不修改 |
 | `npm run update` | 保守生产更新（会 fetch、备份、验证，详见下文） |
+| `npm run git-watch` | GitHub 自动更新 watcher：临时 worktree 验证通过才合并重启，失败自动回滚（见 DEPLOY.md） |
 | `npx tsx scripts/verify-hotreload.ts` | 验证插件热加载 |
 | `npx tsx scripts/verify-extensibility.ts` | 验证四类扩展点 |
 
@@ -108,19 +109,22 @@ CI：`.github/workflows/ci.yml`，push/PR 触发，Node 22 + `npm ci`，
 scan-secrets + vitest 全量）、dashboard（typecheck + test）、
 contracts（三个 gen `--check` + acceptance 爬虫）。
 
-2026-12-13 最终基线（`b7b5108`）实测：三个 gen `--check` 全绿
-（barrel/degraded/openapi up to date，注册表 421 条 =
-real 415 / degraded 6 / unsupported 0、棘轮 6（历史 322→6）、
-degraded-all 0、SDK 334 差集零、extra 87（moho 域 74 + 别名 13），
-parity 现状与剩余 degraded 6 条逐条归类见 `docs/ASTRBOT_PARITY.md`）。
+2026-12-20 HEAD（`533a19e4f`）实测：三个 gen `--check` 全绿
+（barrel/degraded/openapi up to date，注册表 430 条 =
+real 410 / degraded 20 / unsupported 0、棘轮 20（历史 322→6→18→20）、
+degraded-all 0、SDK 334 差集零、extra 96（moho 域 75 + 其他域 21）；
+degraded 20 条构成见 `degraded-ratchet.json`）。2026-12-13 的
+`b7b5108` 基线（421 = real 415 / degraded 6、棘轮 6、extra 87）
+及其逐条归类仅作历史，见 `docs/ASTRBOT_PARITY.md`。
 
-- acceptance 爬虫：本基线爬 421 路由 **PASS**，passed=209 /
+- acceptance 爬虫：`b7b5108` 基线爬 421 路由 **PASS**，passed=209 /
   acceptable=212 / **failedRoutes=0**（real 415 条中 success 205 /
   acceptable 210，fixtures 22/22，WS 101×3：chat / unified-chat /
-  live-chat 真握手验证）。
-- 后端 vitest 全量与 `dashboard:test` 未在本包（docs-final2）复跑；
-  历史数字（392 路由基线 vitest 217 文件 / 1858 用例全绿、
-  `f811940` 基线 `dashboard:test` 180/180）不代表最终基线实测。
+  live-chat 真握手验证）；该结果属历史基线，HEAD 未复跑。
+- 后端 `npx vitest run` 242 文件 / 2200 用例全绿、`npm run
+  dashboard:test` 110 用例通过、`npm run typecheck` 干净（2026-12-20
+  实测）；历史数字（392 路由基线 vitest 217 文件 / 1858 用例全绿、
+  `f811940` 基线 `dashboard:test` 180/180）不代表当前代码。
 - 未验证/待决策：docker build 未实测、Maritime 平台待确认、
   t2i PNG 光栅化决策、AstrBot 参考版本未 pin、人格 prompt 许可、
   真实外部服务未实测（Discord/TTS/STT/embedding/decision/

@@ -12,7 +12,7 @@ vi.mock('../registry.js', () => ({
 import { CharacterCatalog } from '../../../characters/catalog.js';
 import { SqliteStorage } from '../../../storage/sqlite.js';
 import type { Storage } from '../../../storage/types.js';
-import { routes } from './personas.js';
+import { attachImportedPersonaMeta, routes } from './personas.js';
 
 type Handler = (ctx: Record<string, unknown>) => Promise<any>;
 interface RouteShape {
@@ -504,5 +504,37 @@ describe('legacy data migration and persistence', () => {
     }));
     expect(persona.system_prompt).toContain('Edited via old API.');
     expect(persona.tools).toEqual(['search']);
+  });
+});
+
+describe('imported persona meta attachment', () => {
+  it('appends imported entries and moves existing personas to the folder tail', async () => {
+    const from = await createFolder('from');
+    const to = await createFolder('to');
+    await createPersona('alice', { folder_id: from.folder_id });
+    await attachImportedPersonaMeta(storage, [
+      { personaId: 'bob', folderId: to.folder_id, beginDialogs: ['u', 'a'] },
+      { personaId: 'carol', folderId: to.folder_id },
+    ]);
+    let state = await storage.get<{ personas: Record<string, Record<string, unknown>> }>(
+      'persona-meta:v1',
+    );
+    expect(state!.personas.bob).toMatchObject({
+      folder_id: to.folder_id,
+      sort_order: 0,
+      begin_dialogs: ['u', 'a'],
+    });
+    expect(state!.personas.carol).toMatchObject({ folder_id: to.folder_id, sort_order: 1 });
+
+    await attachImportedPersonaMeta(storage, [{ personaId: 'alice', folderId: to.folder_id }]);
+    state = await storage.get('persona-meta:v1');
+    expect(state!.personas.alice).toMatchObject({ folder_id: to.folder_id, sort_order: 2 });
+  });
+
+  it('rejects an unknown folder before writing anything', async () => {
+    await expect(
+      attachImportedPersonaMeta(storage, [{ personaId: 'ghost', folderId: 'missing' }]),
+    ).rejects.toMatchObject({ status: 404 });
+    expect(await storage.get('persona-meta:v1')).toBeUndefined();
   });
 });

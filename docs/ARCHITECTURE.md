@@ -5,11 +5,11 @@
 - **角色 Bot（Persona Plane）**：在 Discord 中聊天、观察、决定是否发言；不能执行服务器、数据库、插件安装或密钥操作。
 - **墨染荷韵（Control Plane）**：唯一允许处理 `?` 管理指令的 Bot；仍只能调用经审核的动作白名单，所有高风险操作必须在本地 WebUI 二次确认并写审计。
 
-`?` 必须同时满足：Bot 的 `admin.enabled=true`、发送者 Discord ID 在 `admin.userIds`。不满足时静默，不泄露权限状态。
+`?` 必须同时满足：Bot 的 `admin.enabled=true`，且发送者 Discord ID 在 `admin.userIds`，或在 `admin.guildIds` 范围内持有 `admin.roleNames` 中的角色（`guildIds` 为空时不限公会）。不满足时静默，不泄露权限状态。
 
-## 数据分层：SQLite（唯一存储）
+## 数据分层：SQLite（唯一内置存储驱动）
 
-持久化只使用 SQLite：`storage.driver` 默认且唯一内置 `sqlite`（WAL、TTL、聊天索引），数据文件为 `data/mohobot.db`，备份在 `data/backups/`。会话、World、Device、Affinity、记忆、任务、配置发布与管理审计均通过 SQLite 持久化。World/Device 读取直达 SQLite，无进程内 TTL cache；World schedule/event/tick 与 Device transition 使用 CAS/retry，显式 save 拒绝过期快照。历史 JSON 文件只作为一次性/只读迁移输入，不再写回；`VersionedJsonStore` 不得用于新生产状态。注册表仍允许插件注册额外驱动（`storage.driver` 是开放字符串），运行时不再内置 memory / MySQL / Redis / Kafka 驱动或异步镜像。
+持久化以 SQLite 为准：`storage.driver` 默认且唯一内置 `sqlite`（WAL、TTL、聊天索引），数据文件为 `data/mohobot.db`，备份在 `data/backups/`。会话、World、Device、Affinity、记忆、任务、配置发布与管理审计均通过 SQLite 持久化；少数子系统（`emotion`、Persona A/B、模型目录缓存）仍写各自 `<DATA_DIR>` 下的 JSON，不经过 `Storage`。World/Device 读取直达 SQLite，无进程内 TTL cache；World schedule/event/tick 与 Device transition 使用 CAS/retry，显式 save 拒绝过期快照。历史 JSON 文件只作为一次性/只读迁移输入，不再写回；`VersionedJsonStore` 不得用于新生产状态。注册表仍允许插件注册额外驱动（`storage.driver` 是开放字符串），运行时不再内置 memory / MySQL / Redis / Kafka 驱动或异步镜像。
 
 ### SQLite 承载的内容
 
@@ -24,7 +24,7 @@ SQLite 是用户回复路径的唯一真相来源。初始化失败时按 `stora
 
 ## 模型阵列
 
-任务类型：`reply`、`vision`、`planner`、`reflection`、`profile`、`world`、`admin`。
+任务类型：`reply`、`vision`、`planner`、`reflection`、`profile`、`world`、`admin`、`operator`、`tool-call`、`summary`、`ab`。
 
 - Provider 仍为 OpenAI-compatible；可接 NIM、Kilo、Ollama、vLLM 或其他厂商。
 - 本地预算以 **RPM 绝对值** 配置；`rpm: 0` 表示不限制，适配无明确上限的服务。
@@ -32,7 +32,7 @@ SQLite 是用户回复路径的唯一真相来源。初始化失败时按 `stora
 - 上游 429、日志与延迟统计未来可建议下调预算，但不能自动修改生产配置；需管理员确认。
 - 背景任务被优先限流，用户直接消息、视觉和管理读取保留能力。
 
-模型运营平面包括 model catalog、health coordinator、circuit breaker、fallback、availability overlay 和 usage/cost 统计，并已有跨 Bot Model Operations API/WebUI。当前主要差距是路由 trace 可解释性、端到端运营契约和持续评测。
+模型运营平面包括 model catalog、health coordinator、circuit breaker、fallback、availability overlay 和 usage（token）统计，并已有跨 Bot Model Operations API/WebUI。当前主要差距是路由 trace 可解释性、端到端运营契约和持续评测。
 
 ## 平台适配器边界
 
@@ -40,7 +40,7 @@ SQLite 是用户回复路径的唯一真相来源。初始化失败时按 `stora
 
 `src/platform/index.ts` 是组合根，负责将内置 Discord/Console adapter 与 Runtime 注入的 gateway registry 连接起来；插件/extension 可使用同一注册表添加任意平台 ID。`src/discord/` 只保存 Discord/Console 具体实现和原生事件归一化。旧 `src/discord/types.ts`、`src/discord/index.ts` 保留兼容导出，新增代码应使用 `src/platform/`。
 
-目前内置且实际可运行的平台仍只有 Discord 与 Console；OneBot/QQ/WebChat 没有被这次类型迁移自动实现。新增 Adapter 必须提供入站 MohoMessage 归一化、出站 DeliveryResult、连接状态、取消/停止语义和平台能力声明，并覆盖断线、重连、重复/不确定投递测试。
+目前内置且实际可运行的 Gateway 仍只有 Discord 与 Console；OneBot/QQ/WebChat 没有被这次类型迁移自动实现。新增 Adapter 必须提供入站 MohoMessage 归一化、出站 DeliveryResult、连接状态、取消/停止语义和平台能力声明，并覆盖断线、重连、重复/不确定投递测试。
 
 ## 统一发言管线
 
@@ -53,18 +53,18 @@ SQLite 是用户回复路径的唯一真相来源。初始化失败时按 `stora
 
 AdminServer 同样拆分为 HTTP/auth/policy/nonce/audit 入口、ApiRouter 和 Models/Ops/Config-Users/Characters-MCP/Memory/Knowledge/World 领域 handler。鉴权链路与 handler 边界见 [`ADMIN_API.md`](ADMIN_API.md)。
 
-输入侧用户文本、附件观察、OCR/VLM、MCP 返回、工具结果和长期记忆均属于不可信数据；它们不得因为被放入 system/data block 就获得 instruction 权限。当前 `wrapUntrusted` 与 provenance 已接入 pipeline、AI tools、MCP bridge、media OCR/VLM 和 memory recall，并有跨来源注入回归测试；新增数据入口必须沿用该协议。
+输入侧用户文本、附件观察、OCR/VLM、MCP 返回、工具结果和长期记忆均属于不可信数据；它们不得因为被放入 system/data block 就获得 instruction 权限。当前 `markUntrusted` + `formatUntrustedData` 已接入 pipeline（用户文本、memory recall、knowledge/skills）、AI tools（工具成功结果，含经 MCP bridge 注册的 MCP 工具，统一记为 `source: 'tool'`）与 media OCR/VLM，并有跨来源注入回归测试；`createProvenance`/`withProvenance` 目前仍只有定义、未接入任何生产路径。新增数据入口必须沿用该协议。
 
 ## 拟人化状态域
 
 - `RelationshipGraph`：好感、熟悉、信任、尊重、边界、共同经历；跨私聊/群聊仅共享允许跨域的非敏感画像。
-- `DeviceState`：电量、充电、网络、屏幕、勿扰、通知队列、习惯；是沉浸状态，非现实身份/设备声明。
+- `DeviceState`：电量、充电、网络、屏幕、勿扰、通知计数、习惯；是沉浸状态，非现实身份/设备声明。
 - `WorldState`：已实现 SQLite 状态、事件来源链、信任/确认、阶段演化、Future Task 的受限 tick handler、trace/replay 与 bot domain 隔离基础。跨实例写入使用 CAS/retry，读取不经过进程缓存；后续压力测试关注高并发 tick 的重试公平性。新闻只能进入候选情报库，经过来源、时间、注入清洗和置信度校验。
 - `GroupStyle`：只允许短期调整句长、口语程度、表情和回复频率，不得改变安全规则或核心人格。
 
 ## 视觉与情报
 
-视觉：附件校验 -> 下载隔离 -> URL/SSRF 防护 -> 内容/感知哈希 -> VLM 描述缓存 -> 结构化观察 -> 主模型决定回复。
+视觉：附件校验 -> 下载隔离 -> URL/SSRF 防护 -> 内容哈希 -> VLM 描述缓存 -> 结构化观察 -> 主模型决定回复。
 
 情报：搜索 -> 信誉/域名规则 -> 去重 -> 正文清洗 -> 多来源核验 -> 候选库 -> 管理员批准后才成为长期事实。
 

@@ -13,17 +13,18 @@
 > 被移除操作无 route policy，请求 fail-closed 403。逐条处置见文末
 > 「删除批逐条处置表」。下文为删除前的盘点记录（历史）。
 
-核对日期：2026-12-13（docs-final2 终刷，最终基线 `b7b5108`；
-docs-refresh2 基线 `f811940`、第一批基线 `c717f9b`、第二批基线
-`279cc69` 为历史）。本文是
+核对日期：2026-12-20（HEAD `533a19e4`；2026-12-13 docs-final2 最终基线
+`b7b5108`、docs-refresh2 基线 `f811940`、第一批基线 `c717f9b`、第二批基线
+`279cc69` 为历史盘点）。本文是
 `docs/ASTRBOT_PARITY.md`「旧 /api（非 v1）退场标准」的执行盘点：
 逐条列出旧路由的前端使用情况与处置。数字为 grep 实测，口径见下；
 与代码不一致时以代码为准并顺手修本文。
 
 ## 口径与总览
 
-- **后端旧面 117 操作 / 106 路径**（最终基线 `b7b5108` 实测，与
-  `docs/openapi.yaml` 旧段一致）= `src/admin/route-policy.ts` 手写
+- **b7b5108 时后端旧面 117 操作 / 106 路径**（该基线实测，与
+  当时的 `docs/openapi.yaml` 旧段一致；其后 101 操作已退役，HEAD
+  保留 16 操作，见文末处置表）= 当时的 `src/admin/route-policy.ts` 手写
   `BASE_ROUTE_POLICIES` 108 条 policy（其中 3 条展开多操作：
   world/day-plan、world tick/events、tasks pause/resume/run，
   展开后 112 操作）+ 不进 policy 的 bootstrap 5 条
@@ -31,7 +32,7 @@ docs-refresh2 基线 `f811940`、第一批基线 `c717f9b`、第二批基线
   `/api/auth/bootstrap/session`、`GET /api/setup/status`、
   `POST /api/setup/init`，在 `server.ts` 直派）。
   （旧版本文写「112 条 = 107 + 5」口径有误，112 是 policy 展开
-  操作数；下文「112 条」均指该展开口径，旧路由一条未删。）
+  操作数；下文「112 条」均指该展开口径，b7b5108 时旧路由一条未删。）
 - **前端旧调用面**（`dashboard/src`，排除 `api/generated/`）：
   - generated moho client（`api/generated/moho`，116 个操作）被
     `mohoApi.*` 引用的调用点：第一批前 **58** 处 / 53 个函数，
@@ -80,7 +81,8 @@ docs-refresh2 基线 `f811940`、第一批基线 `c717f9b`、第二批基线
   guild/gateway+per-bot plugins/tasks pause+resume+reconcile，见下表），
   前端迁移 24 个 `mohoApi.*` 调用点（42 → 18，剩余全为 B 类 + D 类
   confirmation 发行）+ 5 处手写旧字面量（Users 4 + Tasks reconcile 1）；
-  Models / Users 两页零旧 `/api` 调用。旧后端路由仍**一条未删**。
+  Models / Users 两页零旧 `/api` 调用。旧后端路由仍**一条未删**
+  （历史，删除批前；b7b5108 基线时亦然）。
 - **第四批（剩余 C 类补面，2026-12-12）**：moho 域再增 29 条 real
   路由（world schedule 写/dry-run/trace、memory expressions 7 条 +
   semantic 治理 5 条、behavior dry-run、characters import/cross-chat、
@@ -90,19 +92,24 @@ docs-refresh2 基线 `f811940`、第一批基线 `c717f9b`、第二批基线
   SessionsPage `opsChatLogRead` 1 处（B 类）+ confirmation 发行
   （D 类保留例外）。debug/chat/capabilities 仅只读能力清单，
   不执行聊天、不绕正式 pipeline，权限门 `debug.chat` 原样。
-  旧后端路由仍**一条未删**。
-- 旧后端路由**一条未删**：删除门槛（无前端调用 + 有 v1 等价 +
-  确认无外部调用方 + policy/OpenAPI/契约同步）尚未满足，见文末。
-- **当前最终基线收口状态（`b7b5108`，2026-12-13 实测）**：v1 注册表
-  421 条（real 415 / degraded 6 / unsupported 0）、SDK 334 差集零、
-  extra 87 = moho 域 74 + 别名 13、棘轮 6（历史 322→6）、
-  degraded-all 0；acceptance 爬虫 PASS（failedRoutes=0）；
-  moho 域 74 条 = 第一批 16 + 第三批 29 + 第四批 29，C 类清零，
-  old-api 迁移的 v1 侧完成。legacy 形状兜底
+  旧后端路由仍**一条未删**（历史，删除批前；b7b5108 基线时亦然）。
+- b7b5108 时旧后端路由**一条未删**；其后 101 操作已退役，HEAD 保留
+  16 操作：删除门槛（无前端调用 + 有 v1 等价 +
+  确认无外部调用方 + policy/OpenAPI/契约同步）仍未全部满足，见文末。
+- **当前收口状态（HEAD `533a19e4`，2026-12-20 实测）**：旧 /api 101
+  已退役、16 保留 deprecated（11 policy + 5 bootstrap）；v1 注册表
+  430 条（real 410 / degraded 20 / unsupported 0）、SDK 334 差集零、
+  extra 96 = moho 域 75 + 其余 21、棘轮 20（历史 322→20）、
+  degraded-all 0；acceptance 爬虫 HEAD 未复跑（最近一次为 b7b5108
+  基线 PASS，failedRoutes=0）；
+  moho 域 75 条 = 第一批 16 + 第三批 29 + 第四批 29 + features 1，
+  C 类清零，old-api 迁移的 v1 侧完成。legacy 形状兜底
   `src/admin/astrbot-v1.ts` 已删除、legacy 域清空。前端残余
   `mohoApi.*` 真调用
   仅 SessionsPage `opsChatLogRead` 1 处 + confirmation 发行
-  （grep 实测）；删除批仍待外部调用方确认与用户指令（push 亦然）。
+  （grep 实测）；保留面后续删除仍待 v1 发行口/等价与外部调用确认（见文末）。
+  （b7b5108 基线为注册表 421 = real 415 / degraded 6、extra 87、
+  棘轮 6。）
 
 处置代码：
 
@@ -119,8 +126,10 @@ docs-refresh2 基线 `f811940`、第一批基线 `c717f9b`、第二批基线
 `src/admin/v1/domains/moho.ts` 新增 16 条 `/api/v1/moho/*` real 路由，
 permission / risk / confirmation 与旧 policy 逐条对齐（测试
 `moho.test.ts` 有对照表）。它们不在 AstrBot SDK 内，属 registry-only
-extra（历史预计：注册表 344 → 360 条、extra 10 → 26 条；最终基线
-实测注册表 421 条、extra 87 条、棘轮 6，moho 域共 74 条全 real）。
+extra（历史预计：注册表 344 → 360 条、extra 10 → 26 条；b7b5108
+基线实测注册表 421 条、extra 87 条、棘轮 6，moho 域共 74 条全 real；
+HEAD `533a19e4` 为注册表 430 条、extra 96 条、棘轮 20，moho 域
+75 条全 real）。
 前端适配层 `dashboard/src/api/moho-v1.ts` 把 v1 envelope 摊平回
 旧 `{ ok, ...payload }` 形状，页面逻辑不变；confirmation 写仍走
 `confirmed()` 人工输入「确认」，目标路径换 v1。
@@ -148,8 +157,9 @@ extra（历史预计：注册表 344 → 360 条、extra 10 → 26 条；最终�
 
 同域续补，permission / risk / confirmation 与旧 policy 逐条对齐
 （`moho.test.ts` 对照表 45 条）。（历史预计注册表 362 → 391 条；
-最终基线实测 421 条、extra 87 条、棘轮 6，barrel/degraded/openapi
-三个 `--check` 全绿。）
+b7b5108 基线实测 421 条、extra 87 条、棘轮 6，barrel/degraded/openapi
+三个 `--check` 全绿；HEAD `533a19e4` 为注册表 430 条、extra 96 条、
+棘轮 20。）
 catalog / modelDashboard 由 `AdminServer.#v1Deps` 注入与旧路由
 同一实例；其余 facade（auth/ops/botControl/guildPlanner/
 taskControl/futureTasks/discordChatLog）本就在 deps/opts 内。
@@ -192,7 +202,8 @@ taskControl/futureTasks/discordChatLog）本就在 deps/opts 内。
 （`moho.test.ts` 对照表 74 条）。实测结果（历史，基线 `f811940`）：
 注册表 392 → 421 条、extra 87 条（moho 74 + 别名 13）、当时棘轮 31
 （本批全 real，棘轮缩小来自同期其它包翻 real）；其后棘轮继续
-31 → 8 → 6，最终基线 `b7b5108` 三个 gen `--check` 全绿。
+31 → 8 → 6（b7b5108），再经诚实化修订 6→18 与 4.28 对照批 18→20
+到达 HEAD `533a19e4`，三个 gen `--check` 全绿。
 expressionGov / semanticGov 由
 `AdminServer.#v1Deps` 注入与旧路由同一实例；其余 facade
 （characters / mcp / configPublication / extensions / debugChat /
@@ -381,7 +392,7 @@ generated client 里 63 个操作前端从未引用（characters、knowledge、
 mcp、config 发布、expressions/semantic 治理、setup/auth 旧入口等，
 见上表「前端使用：无」行）。这些路由的去留不取决于前端，而取决于
 外部调用方（运维脚本、插件、文档、React 旧版备份）——删除前必须
-逐域确认，这也是本包不删任何旧路由的原因。
+逐域确认，这也是本包在删除批前不删任何旧路由的原因。
 
 ## 删除门槛与剩余路线
 
@@ -410,9 +421,11 @@ mcp、config 发布、expressions/semantic 治理、setup/auth 旧入口等，
    C 类调用已迁。
 4. **第四批（剩余 C 类补面）已完成**：moho 域再补 29 条无页面
    后端面（见上表），C 类清零。协调者收尾已完成：barrel/degraded/
-   openapi 已重生成，最终基线注册表实测 421 条
+   openapi 已重生成，b7b5108 最终基线注册表实测 421 条
    （real 415 / degraded 6 / unsupported 0）、extra 87 条、棘轮 6，
-   v1-contract pin 为 SDK 334 / 注册表 421 / 棘轮 6。
+   当时 v1-contract pin 为 SDK 334 / 注册表 421 / 棘轮 6；
+   HEAD `533a19e4` 为注册表 430 条（real 410 / degraded 20 /
+   unsupported 0）、extra 96 条、棘轮 20，v1-contract pin 为 430。
    legacy `astrbot-v1.ts` 已删除、legacy 域清空。
 5. **删除批**：A 类先行（外部确认后），随后按域推进；
    confirmation/bootstrap 最后，待 v1 发行口与拦截器同步切换。

@@ -53,10 +53,45 @@ describe('MediaHashCache', () => {
   it('validates digests, sizes, capacities, and TTLs', () => {
     expect(() => new MediaHashCache({ maxEntries: 0 })).toThrow();
     expect(() => new MediaHashCache({ ttlMs: 0 })).toThrow();
+
     const cache = new MediaHashCache();
     expect(() => cache.set({ sha256: 'bad', size: 1 })).toThrow();
     expect(() => cache.set({ sha256: A, size: -1 })).toThrow();
     expect(() => cache.set({ sha256: A, size: 1, ttlMs: 0 })).toThrow();
     expect(() => cache.get('not-a-digest')).toThrow();
+    expect(() => cache.set({ sha256: A, size: 1, ahash: 'zzzz' })).toThrow();
+  });
+});
+
+describe('MediaHashCache perceptual lookup', () => {
+  it('stores the aHash alongside the entry', () => {
+    const cache = new MediaHashCache();
+    const entry = cache.set({ sha256: A, size: 1, ahash: 'f0f0f0f0f0f0f0f0' });
+    expect(entry.ahash).toBe('f0f0f0f0f0f0f0f0');
+    expect(cache.get(A)?.ahash).toBe('f0f0f0f0f0f0f0f0');
+    expect(cache.set({ sha256: B, size: 1 }).ahash).toBeUndefined();
+  });
+
+  it('finds the closest entry within the Hamming budget', () => {
+    let now = 0;
+    const cache = new MediaHashCache({ ttlMs: 1000, now: () => now });
+    cache.set({ sha256: A, size: 1, ahash: '000000000000000f' });
+    cache.set({ sha256: B, size: 2, ahash: '0000000000000003' });
+    cache.set({ sha256: C, size: 3, ahash: 'ffffffffffffffff' });
+    const hit = cache.findByHash('0000000000000000');
+    expect(hit?.sha256).toBe(B); // distance 2 beats A's distance 4
+    expect(hit?.ahash).toBe('0000000000000003');
+    expect(cache.findByHash('0000000000000000', 1)).toBeUndefined();
+    expect(cache.findByHash('000000000000000f')).toMatchObject({ sha256: A });
+  });
+
+  it('ignores expired entries and malformed queries', () => {
+    let now = 0;
+    const cache = new MediaHashCache({ ttlMs: 10, now: () => now });
+    cache.set({ sha256: A, size: 1, ahash: '0000000000000000' });
+    now = 10;
+    expect(cache.findByHash('0000000000000000')).toBeUndefined();
+    expect(cache.findByHash('nothex')).toBeUndefined();
+    expect(cache.findByHash('000000000000000f')).toBeUndefined();
   });
 });

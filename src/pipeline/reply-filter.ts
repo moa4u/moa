@@ -23,6 +23,12 @@
  * runs to the end (forgiving a forgotten close tag); unterminated drop runs to
  * the end (the leak is not shown); a tool-syntax block past the salvage cap is
  * released as body text so a malformed block cannot swallow the whole reply.
+ *
+ * Unlabeled-leak head guard: the tag rules only catch tagged artifacts, but
+ * models also leak chain-of-thought as plain chat text. The guard judges the
+ * head of a reply (before anything is emitted), once, against a small fixed
+ * framing set and only on bounded evidence — see the "Unlabeled-leak head
+ * guard" section below.
  */
 
 export const VOICE_TAGS: ReadonlySet<string> = new Set([
@@ -92,6 +98,238 @@ const ANGLE_DROP_ATTR_RE = new RegExp(
 const BR_VOICE_RE = new RegExp('[\\[【]\\s*(/?)\\s*(' + VOICE_ALIAS_ALT + ')\\s*[\\]】]', 'i');
 const PAR_VOICE_RE = new RegExp('[(（]\\s*(/?)\\s*(' + VOICE_ALIAS_ALT + ')\\s*[)）]', 'i');
 
+// ---------------------------------------------------------------------------
+// Unlabeled-leak head guard
+//
+// A reply that opens with a thinking framing (分析：… / Let me think… /
+// [thinking] …) or restates the reply-plan JSON it was told to emit is an
+// out-of-character leak even though no tag marks it. The guard judges the
+// reply head once, before anything is emitted, and only on bounded evidence:
+//
+//  - plan-JSON leak: the head opens a bare {"action":…} / {"segments":…}
+//    object — or a ``` fence whose body opens the same way (a fenced plan
+//    that failed to decode upstream is delivered with its fences intact) —
+//    so the control object (balanced-brace scan, or through the closing
+//    fence) is stripped and any remainder after it is kept verbatim. An
+//    object that never closes is dropped to the end.
+//  - thinking framings: 分析：/思考一下：-style labelled openers, Let me
+//    think…-style English openers and [thinking]/【思考】 markers strip only
+//    the framing prefix; what follows is delivered verbatim. A bare English
+//    opener is confirmed only at finish(); bare Chinese verbs without the
+//    colon terminator are normal chat and are never touched.
+//  - everything else — casual chat like 我觉得/分析一下这首歌, comparisons
+//    like a < b, quoted [assistant] tags — diverges from every framing
+//    within a bounded window and is released untouched.
+//
+// Stream-safe: an unresolved head is held back (bounded window) until it
+// resolves, exactly like a suspected partial tag.
+// ---------------------------------------------------------------------------
+
+/** Bounded judgement windows for the head guard (chars). */
+const HEAD_VERB_WINDOW = 64;
+const HEAD_PLAN_WINDOW = 160;
+/** Cap for scanning a leaked plan object/fence before dropping the rest. */
+const HEAD_PLAN_STRIP_BOUND = 4000;
+/** A leading whitespace run longer than this is judged unguardable. */
+const HEAD_WS_CAP = 64;
+
+const THINK_VERBS_CN: ReadonlyArray<string> = [
+  '分析', '思考', '推理', '思路', '内心', '独白', '想法', '内心独白', '心理分析', '自我分析', '复盘',
+];
+/** Verbs that may carry the 一下 step before the colon (分析一下：…). */
+const THINK_STEP_VERBS: ReadonlySet<string> = new Set(['分析', '思考', '推理']);
+const THINK_MARKERS: ReadonlyArray<string> = ['thinking', '思考', '推理', '内心独白'];
+/** Bare English labels that leak only when labelled with a colon (Thinking: …). */
+const THINK_LABELS_EN: ReadonlyArray<string> = ['thinking', 'reasoning', 'analysis'];
+const EN_LEADS: ReadonlyArray<string> = ['let me', 'okay, let me', 'alright, let me', 'okay let me', 'alright let me'];
+const EN_VERBS: ReadonlyArray<string> = ['think', 'analyze', 'reason'];
+const EN_ABOUTS: ReadonlyArray<string> = ['about this', 'about it', 'about that'];
+
+export interface HeadFraming {
+  /** Lowercase literal that must sit at the very start of the reply. */
+  text: string;
+  /** 'colon' needs a ：/: terminator, 'phrase' needs …/.../: or end-of-reply, 'br' is self-terminating. */
+  family: 'colon' | 'phrase' | 'br';
+}
+
+/**
+ * The fixed unlabeled-leak framings. CN needs a ：/: terminator, EN needs
+ * …/.../: (or end-of-reply), BR markers are self-terminating.
+ */
+export const HEAD_FRAMINGS: ReadonlyArray<HeadFraming> = [
+  ...[...THINK_VERBS_CN, ...THINK_LABELS_EN]
+    .flatMap((verb) => (THINK_STEP_VERBS.has(verb) ? [verb, `${verb}一下`] : [verb]))
+    .map((text) => ({ text, family: 'colon' as const })),
+  ...THINK_MARKERS
+    .flatMap((marker) => [`[${marker}]`, `【${marker}】`])
+    .map((text) => ({ text: text.toLowerCase(), family: 'br' as const })),
+  ...EN_LEADS
+    .flatMap((lead) => EN_VERBS.map((verb) => `${lead} ${verb}`))
+    .flatMap((base) => [...EN_ABOUTS.map((about) => `${base} ${about}`), base])
+    .map((text) => ({ text, family: 'phrase' as const })),
+];
+
+const PLAN_KEYS: ReadonlyArray<string> = ['"action"', '"segments"'];
+
+/** Lowercase only A-Z so match offsets stay length-aligned with the raw text. */
+function asciiLower(s: string): string {
+  return s.replace(/[A-Z]/g, (c) => String.fromCharCode(c.charCodeAt(0) + 32));
+}
+
+/** Skip a whitespace run from `at`, capped at `cap` chars; returns the new index. */
+function skipWs(s: string, at: number, cap: number): number {
+  const m = s.slice(at, at + cap).match(/^\s*/);
+  return at + (m ? m[0].length : 0);
+}
+
+/** Match `literal` at `at`: full / still-forming (ran out of text) / no. */
+function literalStart(s: string, at: number, literal: string): 'full' | 'partial' | 'no' {
+  for (let p = 0; p < literal.length; p += 1) {
+    if (at + p >= s.length) return 'partial';
+    if (s[at + p] !== literal[p]) return 'no';
+  }
+  return 'full';
+}
+
+type PlanAnchor =
+  | { confirmed: true; jsonStart: number; openEnd: number; fenced: boolean }
+  | 'possible'
+  | 'no';
+
+/**
+ * Judge the reply head for a pasted reply-plan JSON (raw object, or a fenced
+ * block that failed to decode upstream). Returns the opening-`{` position of
+ * the control object when the `{"action":`/`{"segments":` shape is confirmed,
+ * `'possible'` while the head could still become one (stream boundary), or
+ * `'no'`.
+ */
+function planAnchor(buf: string): PlanAnchor {
+  const w = asciiLower(buf).slice(0, HEAD_PLAN_WINDOW);
+  const windowFull = w.length >= HEAD_PLAN_WINDOW;
+  const at = (state: 'possible' | 'no'): 'possible' | 'no' => (state === 'possible' && windowFull ? 'no' : state);
+  const i = skipWs(w, 0, HEAD_WS_CAP);
+  if (i >= w.length) return at('possible');
+  if (w[i] === '{') return planKeyAnchor(w, i, i, false, at);
+  if (w[i] === '`') {
+    for (let k = i; k < i + 3; k += 1) {
+      if (k >= w.length) return at('possible');
+      if (w[k] !== '`') return 'no';
+    }
+    const lineEnd = w.indexOf('\n', i + 3);
+    if (lineEnd < 0) return at('possible');
+    const j = skipWs(w, lineEnd + 1, HEAD_WS_CAP);
+    if (j >= w.length) return at('possible');
+    if (w[j] !== '{') return 'no';
+    return planKeyAnchor(w, j, lineEnd + 1, true, at);
+  }
+  return 'no';
+}
+
+function planKeyAnchor(
+  w: string,
+  brace: number,
+  openEnd: number,
+  fenced: boolean,
+  at: (state: 'possible' | 'no') => 'possible' | 'no',
+): PlanAnchor {
+  let j = skipWs(w, brace + 1, HEAD_WS_CAP);
+  if (j >= w.length) return at('possible');
+  let partial = false;
+  for (const key of PLAN_KEYS) {
+    const s = literalStart(w, j, key);
+    if (s === 'no') continue;
+    if (s === 'full') {
+      const k = skipWs(w, j + key.length, HEAD_WS_CAP);
+      if (k >= w.length) return at('possible');
+      return w[k] === ':' ? { confirmed: true, jsonStart: brace, openEnd, fenced } : 'no';
+    }
+    partial = true;
+  }
+  return at(partial ? 'possible' : 'no');
+}
+
+/** End index (exclusive) of the closing ``` fence after the opener, or null. */
+function fenceEnd(buf: string, openEnd: number, bound: number): number | null {
+  const idx = buf.indexOf('```', openEnd);
+  if (idx < 0 || idx >= bound) return null;
+  return idx + 3;
+}
+
+/** End index (exclusive) of the balanced {...} object opening at `start`, or null within `bound`. */
+function balancedBraceEnd(buf: string, start: number, bound: number): number | null {
+  let depth = 0;
+  let inString = false;
+  let escaped = false;
+  for (let i = start; i < bound; i += 1) {
+    const ch = buf[i]!;
+    if (inString) {
+      if (escaped) escaped = false;
+      else if (ch === '\\') escaped = true;
+      else if (ch === '"') inString = false;
+      continue;
+    }
+    if (ch === '"') inString = true;
+    else if (ch === '{') depth += 1;
+    else if (ch === '}') {
+      depth -= 1;
+      if (depth === 0) return i + 1;
+    }
+  }
+  return null;
+}
+
+type HeadPlanJudge = { kind: 'strip'; chars: number } | { kind: 'dropAll' } | { kind: 'keep' } | { kind: 'hold' };
+
+function judgePlanHead(buf: string, final: boolean): HeadPlanJudge {
+  const anchor = planAnchor(buf);
+  if (anchor === 'no') return { kind: 'keep' };
+  if (anchor === 'possible') return final ? { kind: 'keep' } : { kind: 'hold' };
+  const scanEnd = Math.min(buf.length, HEAD_PLAN_STRIP_BOUND);
+  const end = anchor.fenced
+    ? fenceEnd(buf, anchor.openEnd, scanEnd)
+    : balancedBraceEnd(buf, anchor.jsonStart, scanEnd);
+  if (end === null) {
+    if (final || buf.length >= HEAD_PLAN_STRIP_BOUND) return { kind: 'dropAll' };
+    return { kind: 'hold' };
+  }
+  const ws = buf.slice(end).match(/^\s*/);
+  return { kind: 'strip', chars: end + (ws ? ws[0].length : 0) };
+}
+
+type HeadThinkJudge = { kind: 'strip'; chars: number } | { kind: 'keep' } | { kind: 'hold' };
+
+function judgeThinkHead(buf: string, final: boolean): HeadThinkJudge {
+  const lead = buf.slice(0, HEAD_WS_CAP).match(/^\s*/);
+  const ws = lead ? lead[0].length : 0;
+  const low = asciiLower(buf).slice(ws, ws + HEAD_VERB_WINDOW);
+  if (low.length === 0) return final ? { kind: 'keep' } : { kind: 'hold' };
+  let best: HeadFraming | null = null;
+  for (const f of HEAD_FRAMINGS) {
+    if (low.startsWith(f.text) && (best === null || f.text.length > best.text.length)) best = f;
+  }
+  // a framing may still be forming at the stream boundary
+  const couldExtend = !final && HEAD_FRAMINGS.some((f) => f.text.startsWith(low));
+  if (best === null) return couldExtend ? { kind: 'hold' } : { kind: 'keep' };
+  const offset = ws + best.text.length;
+  const after = buf.slice(offset);
+  if (best.family === 'br') {
+    const tail = after.match(/^(?:[:：])?\s*/);
+    return { kind: 'strip', chars: offset + (tail ? tail[0].length : 0) };
+  }
+  if (best.family === 'colon') {
+    const tail = after.match(/^[:：]\s*/);
+    if (tail) return { kind: 'strip', chars: offset + tail[0].length };
+    return couldExtend ? { kind: 'hold' } : { kind: 'keep' };
+  }
+  const term = after.match(/^\s*(?:\.\.\.|…|[:：])\s*/);
+  if (term) return { kind: 'strip', chars: offset + term[0].length };
+  const lineEnd = after.match(/^\s*\n/);
+  if (lineEnd) return { kind: 'strip', chars: offset + lineEnd[0].length };
+  if (final && /^\s*$/.test(after)) return { kind: 'strip', chars: buf.length };
+  if (!final && (/^\s*(?:\.\.?)?$/.test(after) || couldExtend)) return { kind: 'hold' };
+  return { kind: 'keep' };
+}
+
 /** Partial angle-tag tail worth holding at a stream boundary. */
 const PARTIAL_ANGLE_TAIL_RE = /^<\s*\/?\s*[a-zA-Z]?[a-zA-Z0-9_-]{0,18}[\x20-\x7e]{0,80}$/;
 
@@ -125,6 +363,11 @@ interface TagMatch {
 export class ReplyArtifactFilter {
   private _buf = '';
   private _mode: Mode = null;
+  /** Unlabeled-leak head guard: 'pending' until the reply head is judged once. */
+  private _guard: 'pending' | 'off' = 'pending';
+  /** Set once a guard strip happened; the ws after it may still stream in. */
+  private _guardStripped = false;
+  private _guardWsTail = false;
   private _dropName = '';
   private _dropStack: string[] = [];
   private _dropReturnMode: 'voice' | null = null;
@@ -313,9 +556,70 @@ export class ReplyArtifactFilter {
     return null;
   }
 
+  /**
+   * Judge the reply head once: an unlabeled leak is stripped here, a normal
+   * head is released untouched, an unresolved head is held (returns true so
+   * the caller emits nothing this round). After a strip, a trailing
+   * whitespace run is consumed across chunk boundaries so a streaming feed
+   * matches the whole-text feed.
+   */
+  private _runHeadGuard(final: boolean): boolean {
+    for (;;) {
+      if (this._guardWsTail) {
+        const m = this._buf.slice(0, 256).match(/^\s*/);
+        const len = m ? m[0].length : 0;
+        if (len >= this._buf.length) {
+          this._buf = '';
+          if (final) {
+            this._guardWsTail = false;
+            this._guard = 'off';
+            return false;
+          }
+          return true;
+        }
+        this._buf = this._buf.slice(len);
+        this._guardWsTail = false;
+        continue;
+      }
+      if (this._buf.length === 0) {
+        if (this._guardStripped && !final) {
+          this._guardWsTail = true;
+          return true;
+        }
+        this._guard = 'off';
+        return false;
+      }
+      const plan = judgePlanHead(this._buf, final);
+      if (plan.kind === 'strip') {
+        this._buf = this._buf.slice(plan.chars);
+        this._guardStripped = true;
+        continue;
+      }
+      if (plan.kind === 'dropAll') {
+        this._buf = '';
+        this._guardStripped = true;
+        continue;
+      }
+      if (plan.kind === 'hold') return true;
+      const think = judgeThinkHead(this._buf, final);
+      if (think.kind === 'strip') {
+        this._buf = this._buf.slice(think.chars);
+        this._guardStripped = true;
+        continue;
+      }
+      if (think.kind === 'hold') return true;
+      this._guard = 'off';
+      return false;
+    }
+  }
+
   private _drain(final: boolean): string {
     const out: string[] = [];
     for (;;) {
+      if (this._guard === 'pending' && this._buf.length > 0 && this._runHeadGuard(final)) {
+        // unresolved head guard: hold everything until it resolves
+        return out.join('');
+      }
       if (this._mode === 'drop') {
         if (this._drainDrop(final, out)) continue;
         break;

@@ -47,7 +47,7 @@ dashboard/
       routeTable.mjs                  # 纯数据路由表（与旧版逐项对齐，含重定向/404）
       index.ts                        # 路由构建 + 鉴权/setup/master-token 守卫
     layouts/
-      AppShell.vue  AppBar.vue  Sidebar.vue  BlankLayout.vue  navItems.ts
+      AppShell.vue  AppBar.vue  Sidebar.vue  BottomNav.vue  BlankLayout.vue  navItems.ts
     views/                            # 全部真实页面（欢迎/机器人/提供商/插件/
                                       # 配置/知识库/人格/数据/Chat/设置/moa 专属…）
       LoginPage.vue  SetupPage.vue  NotFoundPage.vue  AuthCard.vue
@@ -66,7 +66,7 @@ dashboard/
   不写死 hex / 圆角 / 时长。数值全部源自 SYSTEMUI_PARAMS.md
   （1dp = 1px）：顶栏 56px（taskbar_frame_height）、QS 磁贴 80px 高 /
   28px 圆角 / 8px 间距、通知卡 28px 圆角（贴合角 4px）、圆角阶梯
-  4/8/12/16/20/28/32/full、4px 间距网格、M3 字体阶梯（正文 14px 起）、
+  4/8/12/16/20/28/32/48/full、4px 间距网格、M3 字体阶梯（正文 14px 起）、
   动效曲线 standard (0.2,0,0,1) / emphasized-decelerate (0.05,0.7,0.1,1)
   等 + 时长阶梯 short4=200 / medium2=300 / long2=500ms。
 - **颜色角色** `--moa-color-*` 由 palette.ts 按种子色 tonalSpot 生成
@@ -78,12 +78,15 @@ dashboard/
   `themeMode` 兼容键）。
   深浅只换 `<html data-moa-theme>` + 变量集，组件不写深浅分支色。
 - **全尺寸自适应**：M3 window size classes 三档（compact <600 /
-  medium 600–839 / expanded ≥840，large 1200 / extra-large 1600
-  只调密度），断点 token 在 tokens.css（`--moa-breakpoint-*`，
-  `@media` 里写字面值）；目标导航形态为手机底栏+列表钻取 /
-  平板 navigation rail / Pad 双栏，边距 16→24、靶区 ≥48px、
-  转场/ripple 参数与出处见 `docs/SYSTEMUI_DESIGN.md`「全尺寸
-  自适应」章节（目标规格措辞，不虚报已实现项）。`index.html`
+  medium 600–839 / expanded ≥840，large 1200 调 section 间距与
+  左栏 380px 封顶、extra-large 1600 目前仅 token、不换形态），
+  断点 token 在 tokens.css（`--moa-breakpoint-*`，`@media` 里写
+  字面值）；导航形态已落地为手机底栏+列表钻取 /
+  平板 navigation rail / Pad 双栏（`layouts/AppShell.vue`、
+  `Sidebar.vue`、`BottomNav.vue`、`utils/navTransition.ts`），
+  边距 16→24、靶区 ≥48px、转场/ripple 参数与出处见
+  `docs/SYSTEMUI_DESIGN.md`「全尺寸自适应」章节（规格/验收表，
+  落地状态见该章开头）。`index.html`
   viewport 带 `viewport-fit=cover`（组件用 `env(safe-area-inset-*)`
   避让）、不禁用缩放，`theme-color` 浅/深双 meta 与默认种子
   surface 一致；无 PWA manifest。断点与 meta 由
@@ -95,12 +98,30 @@ dashboard/
   用 FILL 1，与 SystemUI 开态磁贴填充图标一致。知识库/聊天项目的
   emoji 字段显示时经 `ui/entityIcon.ts` 映射为同套图标。
 
+## 人格批量导入（人格页「更多操作 → 导入」）
+
+- 入口：人格页「更多操作 → 导入」，支持一次多选与拖放；接受 `.md` /
+  `.txt`（首个 `# 名字` 作展示名、全文作提示词）与 `.json`（人格导出
+  格式 `{persona_id, system_prompt, begin_dialogs}`、SillyTavern v1/v2
+  角色卡 `{name, description, personality, scenario, mes_example}`，以及
+  这两种的数组）。解析器是纯函数，在 `views/persona/personaLogic.mjs`，
+  `dashboard/tests/personaImport.test.mjs` 覆盖 md/txt、vc 卡与
+  SillyTavern/v2 样例。
+- 流程：解析后先 `dryRun` 预览逐条结果（成功 / 冲突 / 错误，冲突策略
+  可选跳过或覆盖），确认后正式导入到当前文件夹；逐条报告来自
+  `POST /api/v1/moho/characters/import`，人格 ID 由后端按 name/id 归一化，
+  前端只展示归一化结果。
+- 后端该端点新增可选 `folder_id`（`null` / `""` / `"default"` 都是根
+  目录）：落盘成功后写入 persona meta（文件夹、排序、`begin_dialogs`），
+  导入的人格直接出现在人格文件夹树里；不传 `folder_id` 时保持旧的
+  「只写 `characters/*.md`、不动 meta」契约。
+
 ## i18n 规范（页面包遵循）
 
 - Key 形如 `<domain>.<camelCaseKey>` 或 `<domain>.<group>.<camelCaseKey>`。
   地基域：`common / nav / shell / auth / notFound`；页面新增
   自己的一级域（`welcome / platforms / providers / extension / config /
-  knowledgeBase / persona / data / chat / settings / moho …`），不要把
+  knowledge / persona / data / chat / settings / moho …`），不要把
   页面文案塞进 `common`。
 - **四语言齐全**：zh-CN / en-US / ru-RU / ja-JP 每个 key 都要有，
   `tests/i18n.test.mjs` 校验 key 集合一致且非空。先写 zh-CN，
